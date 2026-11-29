@@ -249,6 +249,8 @@ function setupConsoleRoutes(app) {
             searchEndpoint: profile.searchEndpoint || "",
             searchKeyMasked: profile.searchKeyMasked || "",
             hasSearchKey: Boolean(profile.hasSearchKey),
+            // 思考模式（2026-11-26）：前端要能显示当前档位，否则用户根本不知道有这个开关
+            thinking: modelConfigFile.getThinking(),
         });
     });
 
@@ -256,6 +258,17 @@ function setupConsoleRoutes(app) {
         if (!requireAdmin(req, res)) return;
         const uid = consoleModelUid();
         const { model, endpoint, key, searchKey, searchEndpoint, searchProvider } = req.body || {};
+
+        // 思考模式：独立处理 —— 它不写进 model_profiles，而是 config.json 的 thinking.mode。
+        // 只改它一个字段时立刻返回，避免走下面的模型 patch 报「无可更新字段」。
+        const thinkingInput = req.body && req.body.thinking;
+        if (thinkingInput !== undefined) {
+            const savedThinking = modelConfigFile.setThinking(String(thinkingInput));
+            if (!["model", "endpoint", "key", "searchKey", "searchEndpoint", "searchProvider"]
+                    .some((k) => req.body[k] !== undefined)) {
+                return res.json({ ok: true, thinking: savedThinking });
+            }
+        }
         const patch = {};
         if (model !== undefined) {
             if (typeof model !== "string" || !model.trim() || model.length > 120)

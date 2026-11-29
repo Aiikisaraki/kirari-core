@@ -77,6 +77,46 @@ async function tick(now = Date.now()) {
     // 这里补上真正的调用方，让 autoBrowse 开关终于生效。
     const result = await svc.discover({ count: 3, fromSchedule: true });
 
+    // ── 必须写进记忆：否则她「说完就忘」──────────────────────────────
+    //
+    // 2026-11-26 用户报障：她能在主动分享里讲出「所罗门群岛那集也太猛了」，
+    // 但被追问「这是什么视频」时答「我调了记录和热门列表，还是老样子——啥也没读到」。
+    //
+    // 根因：biolock 走的是 svc.discover 直连，**只有 capability 那条路会写记忆**。
+    // 于是生物钟醒来看到的见闻只用来拼了分享提示词，分享完就没了 ——
+    // 说完的那句话进了聊天记录，但「看过什么」从来没进过 memories 表。
+    //
+    // 这正是「记忆里有内容 ≠ 她知道怎么开口」的镜像问题：
+    // 上一次修的是「写进去了但注入不了」，这一次是「能说出来但根本没写进去」。
+    try {
+      const observations = (result && result.observations) || [];
+      if (observations.length) {
+        const memory = require('./memory');
+        let written = 0;
+        for (const ob of observations) {
+          try {
+            // 与 capability 完全相同的格式与池子，保证 biliDigest 能解析出来。
+            // importance 4：见闻是她自己的经历，比普通事件更该被想起来。
+            const content = '[B站见闻·她自己的经历] ' + ob.text + (ob.bvid ? '（' + ob.bvid + '）' : '');
+            const rr = await memory.remember({
+              content: content,
+              scope: 'self',
+              source: 'observed',
+              kind: 'event',
+              visibility: 'private',
+              importance: 4,
+            }, { sessionId: 'bili:biolock', uid: uid, role: 'owner', isOwner: true, trustedLocal: true });
+            if (rr && rr.ok) written += 1;
+          } catch (e2) {
+            console.warn('[biolock] 写见闻记忆失败（单条）:', e2 && e2.message ? e2.message : e2);
+          }
+        }
+        if (written > 0) console.log('[biolock] 见闻已写入记忆 ' + written + ' 条');
+      }
+    } catch (e) {
+      console.warn('[biolock] 写见闻记忆失败（已忽略，不影响分享）:', e && e.message ? e.message : e);
+    }
+
     // ── 看完之后：她可能想跟你说说 ────────────────────────────────
     // 原来 discover 完就结束了：见闻写进记忆，但**没有任何渠道让她开口**。
     // 用户要的是「她主动联系我」——光有记忆不算联系。

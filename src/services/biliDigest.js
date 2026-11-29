@@ -49,19 +49,36 @@ const MAX_TITLE_CHARS = 60;
  */
 function parseNote(content) {
   const s = String(content || '');
+
   const bvid = (s.match(/BV[0-9A-Za-z]{10}/) || [''])[0];
-  // 标题用「贪婪到最后一个》」的方式取：标题内部可能自带《》嵌套
-  // （例如「刷到《所罗门群岛》第2集：…》」），非贪婪会只抓到第一段就停。
-  const title = (s.match(/《(.{1,120})》/) || [])[1] || '';
-  // 分区：只从**标题结束之后**的文本里找第一个（…），避免把标题里的括号当分区。
-  const afterTitle = title ? s.slice(s.indexOf(title + '》') + title.length + 1) : s;
-  // 取 afterTitle 里第一个短括号作分区；不用 ^ 锚定，标题里带括号时也能兜住
-  const category = (afterTitle.match(/（([^）]{1,20})）/) || [])[1] || '';
-  // 简介截到「作者是」「（BV」或句末为止——不截的话会把后面的字段一起吞掉
-  const desc = (s.match(/简介里说：([^；。（]{1,80})/) || [])[1] || '';
-  const owner = (s.match(/作者是([^；。（]{1,30})/) || [])[1] || '';
-  if (!title && !bvid) return null;
-  return { bvid: bvid, title: title.slice(0, MAX_TITLE_CHARS), category: category, desc: desc, owner: owner };
+
+  // ── 先判旧格式（0.3.0 及更早）：`刷到一个讲XXX的内容` ──────────────
+  //
+  // 顺序很重要：旧格式的标题**本身可能带《》**（如「讲《明日方舟》干员叙事…的内容」），
+  // 若先按新格式抓《》，会抓到标题内部那对书名号、把后半截丢掉。
+  // 旧格式的「讲…的内容」是明确边界，先用它切才准确。
+  const legacy = s.match(/刷到一个讲(.{2,100}?)的内容/);
+  if (legacy) {
+    const t = String(legacy[1] || '').trim();
+    if (t) {
+      return { bvid: bvid, title: t.slice(0, MAX_TITLE_CHARS), category: '', desc: '', owner: '', legacy: true };
+    }
+  }
+
+  // ── 新格式（0.4.0 起）：带《标题》、分区、作者、BV ──────────────────
+  const titleMatch = s.match(/《(.{1,120})》/);
+  if (titleMatch) {
+    const title = titleMatch[1] || '';
+    // 分区：只从标题结束之后找第一个短括号，避免把标题里的括号当分区
+    const afterTitle = s.slice(s.indexOf(title + '》') + title.length + 1);
+    const category = (afterTitle.match(/（([^）]{1,20})）/) || [])[1] || '';
+    const desc = (s.match(/简介里说：([^；。（]{1,80})/) || [])[1] || '';
+    const owner = (s.match(/作者是([^；。（]{1,30})/) || [])[1] || '';
+    return { bvid: bvid, title: title.slice(0, MAX_TITLE_CHARS), category: category, desc: desc, owner: owner };
+  }
+  // 兜底：只有 BV 也算一条（至少能说出「哪个视频」）
+  if (bvid) return { bvid: bvid, title: '', category: '', desc: '', owner: '', legacy: true };
+  return null;
 }
 
 /**

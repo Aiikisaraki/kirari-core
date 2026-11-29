@@ -47,6 +47,18 @@ check('分区间隔的括号不误判', p2.desc === '', JSON.stringify(p2.desc))
 
 check('乱七八糟的正文返回 null', digest.parseNote('今天天气不错') === null);
 
+// ── 旧格式兼容（2026-11-26 用户截图：她能讲却答不出是哪条）─────────────
+// 库里 11-24 那批是旧格式「刷到一个讲XXX的内容」，标题其实就在中间。
+// 解析器当时不认这个形状 → 摘要块一直空 → 她自己的经历注入不进上下文。
+section('旧格式兼容：历史数据也要能读出标题');
+const leg1 = digest.parseNote('[B站见闻·只谈自己的感受] 刷到一个讲从新手到科研大神只要这套【AI+医疗】教程就够!的内容，我觉得挺有意思。');
+check('旧格式能解析出标题', leg1 && leg1.title.indexOf('AI+医疗') >= 0, leg1 && leg1.title);
+check('旧格式标记 legacy', leg1 && leg1.legacy === true);
+const leg2 = digest.parseNote('[B站见闻·只谈自己的感受] 刷到一个讲《明日方舟：终末地》干员叙事 [小刻：很新的旅程]的内容。');
+check('标题自带书名号时不截断', leg2 && leg2.title.indexOf('干员叙事') >= 0, leg2 && leg2.title);
+const leg3 = digest.parseNote('[B站见闻·只谈自己的感受] 刷到一个讲美食侦探的内容。');
+check('短标题也能解析', leg3 && leg3.title === '美食侦探', leg3 && leg3.title);
+
 // ── 2. 时间筛选：必须按 UTC 比较 ─────────────────────────────────────
 section('时间筛选用 UTC（库里 CURRENT_TIMESTAMP 是 UTC）');
 check('toDbTime 输出 UTC 字符串', digest.toDbTime(Date.UTC(2026, 10, 25, 14, 0, 0)) === '2026-11-25 14:00:00', digest.toDbTime(Date.UTC(2026, 10, 25, 14, 0, 0)));

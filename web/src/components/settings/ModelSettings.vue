@@ -139,9 +139,41 @@ async function saveSearch() {
     }
 }
 
+// ── 思考模式（2026-11-26 用户报障：找不到开关，且她只能一问一答）──
+// 这个开关原来界面上根本没有，只能改 config.json 的 thinking.mode。
+// 而且旧实现只往提示词里加一句「先在心里列思路」，从不给模型传推理参数，
+// 所以开了也感觉不到区别。现在它真的会调 reasoning_effort。
+const thinkingMode = ref("off");
+const savingThinking = ref(false);
+const thinkingNotice = ref("");
+const thinkingError = ref("");
+
+async function loadThinking() {
+    try {
+        const s = await api.getSettings();
+        thinkingMode.value = s.thinking || "off";
+    } catch { /* 读不到不挡别的区 */ }
+}
+
+async function saveThinking(mode) {
+    thinkingMode.value = mode;
+    savingThinking.value = true;
+    thinkingNotice.value = "";
+    thinkingError.value = "";
+    try {
+        await api.saveSettings({ thinking: mode });
+        thinkingNotice.value = "已保存，下一句话就生效";
+        emit("saved");
+    } catch (e) {
+        thinkingError.value = e.authFailed ? "口令不对" : e.message || "保存失败";
+    } finally {
+        savingThinking.value = false;
+    }
+}
 onMounted(() => {
     loadModels();
     loadSearch();
+    loadThinking();
 });
 </script>
 
@@ -234,5 +266,52 @@ onMounted(() => {
         {{ savingSearch ? "保存中…" : "保存搜索设置" }}
       </button>
     </section>
+
+    <!-- 思考模式（2026-11-26 新增）：说明为什么要选，而不是只给三个词 -->
+    <section class="card wide">
+      <h2>思考模式</h2>
+      <p class="hint">控制她「想多深再回答」。开启后会真的向模型传推理参数，代价是慢一些、费一些 token。</p>
+
+      <div class="thinking-options">
+        <label class="thinking-option" :class="{ on: thinkingMode === 'off' }">
+          <input type="radio" name="thinking" value="off" :checked="thinkingMode === 'off'" @change="saveThinking('off')" />
+          <span class="thinking-body">
+            <strong>关闭</strong>
+            <em>直接答，最快最省。适合闲聊、寒暄、一句话能说清的事。</em>
+          </span>
+        </label>
+
+        <label class="thinking-option" :class="{ on: thinkingMode === 'auto' }">
+          <input type="radio" name="thinking" value="auto" :checked="thinkingMode === 'auto'" @change="saveThinking('auto')" />
+          <span class="thinking-body">
+            <strong>自动 <span class="pill ok">推荐</span></strong>
+            <em>简单问题照常快答，遇到多步、需要权衡或查证的才多想。日常最平衡的一档。</em>
+          </span>
+        </label>
+
+        <label class="thinking-option" :class="{ on: thinkingMode === 'on' }">
+          <input type="radio" name="thinking" value="on" :checked="thinkingMode === 'on'" @change="saveThinking('on')" />
+          <span class="thinking-body">
+            <strong>始终深思</strong>
+            <em>每句都先认真推演。复杂问题效果最好，但明显更慢、更贵，闲聊时会显得钝。</em>
+          </span>
+        </label>
+      </div>
+
+      <p v-if="savingThinking" class="dim">保存中…</p>
+      <p v-if="thinkingNotice" class="notice">{{ thinkingNotice }}</p>
+      <p v-if="thinkingError" class="error">{{ thinkingError }}</p>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.thinking-options { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.thinking-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; cursor: pointer; }
+.thinking-option:hover { border-color: var(--accent, #7c9cff); }
+.thinking-option.on { border-color: var(--accent, #7c9cff); background: rgba(124, 156, 255, .06); }
+.thinking-option input { margin-top: 3px; }
+.thinking-body { display: flex; flex-direction: column; gap: 2px; }
+.thinking-body strong { font-weight: 600; }
+.thinking-body em { font-style: normal; font-size: 12px; opacity: .72; line-height: 1.5; }
+</style>
