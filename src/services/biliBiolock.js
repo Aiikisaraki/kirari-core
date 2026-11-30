@@ -75,6 +75,11 @@ async function tick(now = Date.now()) {
     // 生物钟照样醒来刷 B 站 —— 开关形同虚设，而且没有任何报错可见。
     //
     // 这里补上真正的调用方，让 autoBrowse 开关终于生效。
+    // 本机主人的 uid（写记忆与推送都要用）。必须在使用**之前**定义：
+    // 2026-11-30 线上事故 —— 原来只在后面的分享段落里 const uid，
+    // 而写记忆在它之前用 uid，导致每条见闻都报「uid is not defined」，
+    // 全部写入失败，她自然永远「素材是空的那一片」。
+    const biolockUid = Number(cfg.uid) || 1;
     const result = await svc.discover({ count: 3, fromSchedule: true });
 
     // ── 必须写进记忆：否则她「说完就忘」──────────────────────────────
@@ -105,7 +110,7 @@ async function tick(now = Date.now()) {
               kind: 'event',
               visibility: 'private',
               importance: 4,
-            }, { sessionId: 'bili:biolock', uid: uid, role: 'owner', isOwner: true, trustedLocal: true });
+            }, { sessionId: 'bili:biolock', uid: biolockUid, role: 'owner', isOwner: true, trustedLocal: true });
             if (rr && rr.ok) written += 1;
           } catch (e2) {
             console.warn('[biolock] 写见闻记忆失败（单条）:', e2 && e2.message ? e2.message : e2);
@@ -134,7 +139,7 @@ async function tick(now = Date.now()) {
           .filter(Boolean)
           .slice(0, 3);
         if (titles.length) {
-          const uid = Number(cfg.uid) || 1;
+          // 复用上面已定义的 biolockUid（不要重复 const，否则 TDZ/遮蔽问题）
           const now2 = Date.now();
           const timing = 'after_browse';
           const prompt = [
@@ -146,7 +151,7 @@ async function tick(now = Date.now()) {
             '· 他可能不回，别追。',
             '· 别说这是「系统让我发的」，也别说「刚才刷到了」这种旁白腔 —— 就像你平时跟他聊天的样子。',
           ].join('\n');
-          const res = await presenceSchedule.proactiveWithTiming(uid, now2, {
+          const res = await presenceSchedule.proactiveWithTiming(biolockUid, now2, {
             prompt: prompt,
             timing: timing,
             chance: 0.5,
