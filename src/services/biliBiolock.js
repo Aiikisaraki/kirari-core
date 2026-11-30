@@ -80,7 +80,22 @@ async function tick(now = Date.now()) {
     // 而写记忆在它之前用 uid，导致每条见闻都报「uid is not defined」，
     // 全部写入失败，她自然永远「素材是空的那一片」。
     const biolockUid = Number(cfg.uid) || 1;
-    const result = await svc.discover({ count: 3, fromSchedule: true });
+    // ── 跳过看过的：否则每次醒来都是同一批热门 ─────────────────────
+    //
+    // 扩展的 discover 支持 seenBvids（lib/discover.cjs 第 73 行会过滤），
+    // 但这里原来从来不传 —— 于是每次醒来把同一批热门重新排一遍，
+    // 挑出来的自然是同样那三条。用户看到的就是「天天说所罗门群岛」。
+    //
+    // 这不是「模型忘了自己说过」，是**她根本没有「看过什么」这个态**：
+    // 记忆只用来给她「说」和注入提示词，没回流成「下次别再看」。
+    let seenBvids = [];
+    try {
+      seenBvids = require('./biliDigest').readSeenBvids({ days: 7 });
+      if (seenBvids.length) console.log('[biolock] 跳过已看过的 ' + seenBvids.length + ' 个视频');
+    } catch (e) {
+      console.warn('[biolock] 读已看过列表失败（不影响这一轮）:', e && e.message ? e.message : e);
+    }
+    const result = await svc.discover({ count: 3, fromSchedule: true, seenBvids });
 
     // ── 必须写进记忆：否则她「说完就忘」──────────────────────────────
     //
@@ -142,6 +157,22 @@ async function tick(now = Date.now()) {
           // 复用上面已定义的 biolockUid（不要重复 const，否则 TDZ/遮蔽问题）
           const now2 = Date.now();
           const timing = 'after_browse';
+          // ── 防重复：告诉她最近已经说过哪些（2026-11-30 用户报障）──────────
+          //   「为什么总是在重复和我分享过的东西，就有一种记忆没打通的感觉」
+          //
+          // 两个独立断裂叠在一起：
+          //   ① discover 不传 seenBvids → 每次醒来挑的还是同一批（已在上面修）
+          //   ② 这个提示词里**完全没有「你最近说过什么」** → 她不知道自己在重复。
+          //
+          // 第 ② 点才是「记忆没打通」的直接观感来源。她的记忆里有「看过什么」，
+          // 却没有「跟他说过什么」这条线 —— 这里从聊天记录反查，拼进提示让她自己避开。
+          // 不硬拦：硬拦会让模型觉得被限制；让她知情，她会自己换话题或干脆不说。
+          let recentlyShared = [];
+          try {
+            recentlyShared = require('./biliDigest').readRecentlySharedTitles({ days: 2, limit: 5 });
+          } catch (e) {
+            console.warn('[biolock] 读最近分享失败（忽略）:', e && e.message ? e.message : e);
+          }
           const prompt = [
             '【刚看完B站，可能想跟他说说】',
             '你刚从B站回来，看到这些：' + titles.join('、') + '。',
@@ -150,9 +181,15 @@ async function tick(now = Date.now()) {
             '· 最多两三句，一行一个念头。',
             '· 他可能不回，别追。',
             '· 别说这是「系统让我发的」，也别说「刚才刷到了」这种旁白腔 —— 就像你平时跟他聊天的样子。',
-          ].join('\n');
+          ];
+          if (recentlyShared.length) {
+            prompt.push('· ⚠️ 这些你最近**已经跟他说过**了：' + recentlyShared.map((t) => '《' + t + '》').join('、') + '。');
+            prompt.push('  **不要重复讲同一件事** —— 换个角度可以，但别像没说过一样重来一遍。');
+            prompt.push('  如果这次看到的都是旧话题、没什么新东西可说，**就跳过不说**，这比重复强。');
+          }
+          const finalPrompt = prompt.join('\n');
           const res = await presenceSchedule.proactiveWithTiming(biolockUid, now2, {
-            prompt: prompt,
+            prompt: finalPrompt,
             timing: timing,
             chance: 0.5,
           });

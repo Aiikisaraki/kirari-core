@@ -162,4 +162,103 @@ function buildDigestBlock(opts) {
   return lines.join('\n');
 }
 
-module.exports = { readRecentNotes, buildDigestBlock, parseNote, toDbTime, MARK, MAX_ITEMS };
+
+/**
+ * 取出「她最近看过的一批 BV 号」，用来让 discover 跳过重复内容。
+ *
+ * ── 为什么需要它（2026-11-30 用户报障）────────────────────────────
+ *   「她是刷不到新的视频还是忘了和我说过什么，为什么总是在重复分享过的」
+ *
+ * 根因查清了：扩展的 discover **支持** seenBvids 过滤（lib/discover.cjs 第 73 行），
+ * 但 biolock 调用时从来不传 —— 每次醒来都把同一批热门重新排一遍，
+ * 挑出来的自然是同样那三条。用户看到的就是「天天说所罗门群岛」。
+ *
+ * 这不是「模型忘了自己说过」，是**她根本没有「看过什么」这个态**。
+ * 记忆里有记录，但记录只用来给她「说」和「注入提示词」，没回流到「下次别再看」。
+ *
+ * 所以这里把记忆里的 BV 反查出来，交给 discover 去重。
+ * 取最近 N 天的：太久的无所谓（用户也不会记得），但近几天的一定要跳过。
+ *
+ * @param {object} [opts]
+ * @param {number} [opts.now] 当前毫秒（测试注入）
+ * @param {number} [opts.days=7] 往回看几天
+ * @returns {string[]} BV 号数组（可能为空）
+ */
+function readSeenBvids(opts) {
+  const o = opts || {};
+  const now = Number.isFinite(Number(o.now)) ? Number(o.now) : Date.now();
+  const days = Math.max(1, Number(o.days) || 7);
+  const since = toDbTime(now - days * 24 * 3600 * 1000);
+  let rows = [];
+  try {
+    const db = dbStorage.getDb();
+    rows = db
+      .prepare(
+        'SELECT content FROM memories WHERE deleted = 0 AND content LIKE ? AND created_at >= ?' + ' ORDER BY id DESC LIMIT 200',
+      )
+      .all(MARK + '%', since);
+  } catch (e) {
+    console.warn('[biliDigest] 读已看过列表失败（已忽略）:', e && e.message ? e.message : e);
+    return [];
+  }
+  const out = new Set();
+  for (const row of rows) {
+    const m = String(row.content || '').match(/BV[0-9A-Za-z]{10}/);
+    if (m) out.add(m[0]);
+  }
+  return [...out];
+}
+/**
+ * 取「最近已经跟主人说过的 B 站内容标题」，用于防重复分享。
+ *
+ * ── 为什么需要它（2026-11-30 用户报障）────────────────────────────
+ *   「为什么总是在重复和我分享过的东西，就有一种记忆没打通的感觉」
+ *
+ * 查清是两个独立断裂叠在一起：
+ *   ① biolock 调 discover 不传 seenBvids → 每次醒来挑的还是同一批（已修）
+ *   ② 主动分享的提示词里**完全没有「你最近说过什么」** → 她不知道自己在重复。
+ *
+ * 第 ② 点才是「记忆没打通」的直接观感来源：她的记忆库里有「看过什么」，
+ * 却没有「跟他说过什么」这条线。所以这里从聊天记录里反查最近分享过的标题，
+ * 拼进提示词让她自己避开——不是硬拦，是让她知情。
+ *
+ * @param {object} [opts]
+ * @param {number} [opts.now] 当前毫秒
+ * @param {number} [opts.days=2] 往回看几天
+ * @param {number} [opts.limit=6] 最多几条
+ * @returns {string[]} 标题数组（可能为空）
+ */
+function readRecentlySharedTitles(opts) {
+  const o = opts || {};
+  const now = Number.isFinite(Number(o.now)) ? Number(o.now) : Date.now();
+  const days = Math.max(1, Number(o.days) || 2);
+  const limit = Math.max(1, Math.min(20, Number(o.limit) || 6));
+  const since = toDbTime(now - days * 24 * 3600 * 1000);
+  let rows = [];
+  try {
+    const db = dbStorage.getDb();
+    // 只取 assistant 发出去的话，且带《》的（那是分享的视频标题格式）
+    rows = db
+      .prepare(
+        "SELECT content FROM messages WHERE role = 'assistant' AND timestamp >= ? ORDER BY id DESC LIMIT 80",
+      )
+      .all(since);
+  } catch (e) {
+    console.warn('[biliDigest] 读最近分享失败（已忽略）:', e && e.message ? e.message : e);
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const s = String(row.content || '');
+    // 匹配她引用的视频标题（《标题》）
+    const re = /《([^》]{2,60})》/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const t = m[1].trim();
+      if (t && !seen.has(t)) { seen.add(t); out.push(t); }
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}module.exports = { readRecentNotes, buildDigestBlock, readSeenBvids, readRecentlySharedTitles, parseNote, toDbTime, MARK, MAX_ITEMS };
