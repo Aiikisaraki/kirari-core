@@ -341,9 +341,23 @@ async function tickProactiveIdle(now = Date.now()) {
     const presenceSchedule = require('./presence/presenceSchedule');
     const db = require('../db/dbStorage').getDb();
     // 对最近活跃的 uid 各检查一次（单机通常只有一个）
-    const rows = db.prepare('SELECT DISTINCT uid FROM api_tokens ORDER BY uid LIMIT 10').all();
+    // ⚠️ 列名是 userid 不是 uid —— api_tokens 表从来没有 uid 列。
+    //
+    // 2026-12-02 线上日志：
+    //   [sched] 久未联系检查失败（已忽略）: no such column: uid
+    // 也就是说「久未联系时她主动找你说话」从 11-25 上线起一直是坏的：
+    // 每 10 分钟失败一次，被 catch 吞成一条 warn，界面上完全看不出来。
+    // 这是「她从来不主动找我」这类反馈的根源之一。
+    let rows = [];
+    try {
+      rows = db.prepare('SELECT DISTINCT userid FROM api_tokens ORDER BY userid LIMIT 10').all();
+    } catch (e2) {
+      console.warn('[sched] 读活跃用户失败，回落 uid=1:', e2 && e2.message ? e2.message : e2);
+    }
+    // 表为空（还没配过 token）时至少检查 uid=1，否则单机主人永远等不到她开口。
+    if (!rows.length) rows = [{ userid: 1 }];
     for (const row of rows) {
-      const uid = Number(row.uid) || 1;
+      const uid = Number(row.userid) || 1;
       await presenceSchedule.tickProactive(uid, now, {});
     }
   } catch (e) {
