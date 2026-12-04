@@ -40,6 +40,7 @@ const {
   webSearchCapFor,
   computeLoopTimeout,
 } = require('kirari-agent');
+const { buildConversationContext, withConversationContext, extractVideoReferences } = require('./conversationContext');
 const { recorder, beginTurn, endTurn, newTurnId } = require('../session/eventRecorder');
 const modelConfigFile = require('./modelConfigFile');
 // 阶段 C 任务编排：plan / schedule_reminder 工具分派 + 未完成任务跨轮恢复。
@@ -227,6 +228,34 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
 
     // ── Step 2: 构建 messages 并调用 LLM ──
     const recentMessages = await sessionManager.getRecentMessages(sessionId, 6);
+    const conversationTurns = stripNonConversational(recentMessages).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    // Load completed prior-turn tool results only for this authorized owner-local session.
+    let references = [];
+    const localSessionId = require('../session/localSession').currentSessionIdSync();
+    const contextScene = scene && String(scene.chatType || '').toLowerCase() === 'group'
+      ? { kind: 'group', id: scene.groupId ? String(scene.groupId) : undefined, isOwner: scene.isOwner === true }
+      : scene && ['private', 'dm', 'c2c'].includes(String(scene.chatType || '').toLowerCase())
+        ? { kind: 'private', isOwner: scene.isOwner === true }
+        : scene && String(scene.chatType || '').toLowerCase() === 'local' && scene.trustedLocal === true
+          ? { kind: 'local', isOwner: scene.isOwner === true }
+          : { kind: 'unknown', isOwner: false };
+    let ownerLocalSession = false;
+    try { ownerLocalSession = require('./ownerIdentity').isOwnerLocalSession(String(sessionId || '')); } catch {}
+    if (sessionId && localSessionId && String(sessionId) === String(localSessionId) && ownerLocalSession && contextScene.kind === 'local' && contextScene.isOwner === true && scene.trustedLocal === true) {
+      try {
+        await recorder.flush();
+        const { eventStore } = require('../session/eventStore');
+        const maxSeq = eventStore.maxSeq(String(sessionId));
+        const results = eventStore.query({ sessionId: String(sessionId), types: ['tool_result'], fromSeq: Math.max(0, maxSeq - 2000), toSeq: maxSeq, limit: 2000 });
+        references = extractVideoReferences(results, text);
+      } catch (e) {
+        console.warn('[conversation-context] 读取本地工具结果失败（已忽略）:', e?.message || e);
+      }
+    }
 
     // 主动感知：确保当日简报已就绪，并注入 system prompt，让回答基于"当日记忆"。
     // 当天首次会触发采集+压缩（失败静默降级，绝不阻塞主对话）。
@@ -527,11 +556,35 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
       skillCount: Array.isArray(skillPrompts) ? skillPrompts.length : 0,
     });
 
+    const referenceBlock = references.length
+      ? `\n\n【相关视频参考】\n${references.slice(0, 8).map((ref) => `- ${ref.title}: ${ref.uri}`).join('\n')}\n仅在用户指代此前视频时使用这些链接。`
+      : '';
     const messages = [
-      { role: 'system', content: buildSystemContent(injector.segments) },
-      ...normalizedRecent,
+      { role: 'system', content: buildSystemContent(injector.segments) + referenceBlock },
+      ...normalizedRecent.filter((m) => !(m.role === 'user' && String(m.content || '') === text)),
       { role: 'user', content: userContent },
     ];
+
+    const conversationContext = buildConversationContext({
+      sessionId: String(sessionId),
+      turnId,
+      request: text,
+      recentTurns: conversationTurns,
+      messages,
+      references,
+      occurredAt: Date.now(),
+      scene: scene && String(scene.chatType || "").toLowerCase() === "group"
+        ? { kind: "group", id: scene.groupId ? String(scene.groupId) : undefined, isOwner: scene.isOwner === true }
+        : scene && ["private", "dm", "c2c"].includes(String(scene.chatType || "").toLowerCase())
+          ? { kind: "private", isOwner: scene.isOwner === true }
+          : { kind: "local", isOwner: scene ? scene.isOwner === true : true },
+      actor: scene ? {
+        id: scene.senderId ? String(scene.senderId) : undefined,
+        role: scene.role ? String(scene.role) : undefined,
+        displayName: scene.senderName ? String(scene.senderName) : undefined,
+      } : undefined,
+      trigger: { kind: "user_message", source: scene && scene.platform ? String(scene.platform) : "core", occurredAt: Date.now() },
+    });
 
     const correctionMode = detectCorrectionIntent(text);
     // 阶段 D：工具集统一从能力注册表按 scope 列举（内置 + 全局 MCP/技能 + 本连接前端工具）。
@@ -818,7 +871,7 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
           // 阶段 D：统一 dispatch 流水线——按 scope 选执行器（内置/全局/本连接前端）
           // + 统一超时 + 统一截断。前端执行器由 socketServer 按连接注册进注册表，
           // 不再用全局 getFrontendToolNames 判断归属（那正是串线根因）。
-          const dispatched = await capabilities.dispatch(capScope, toolName, args, {
+          const dispatched = await capabilities.dispatch(capScope, toolName, args, withConversationContext({
             searchKey: aiContext.searchKey,
             searchEndpoint: aiContext.searchEndpoint,
             searchProvider: aiContext.searchProvider,
@@ -828,6 +881,7 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
             capScope,
             sessionId,
             turnId,
+            references,
             uid: aiContext.userid,
             origin: 'core',
             // 记忆/自我运维要判断「是不是主人在说话」「这是不是群聊」——
@@ -853,7 +907,7 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
             sourceDeviceId: sourceDeviceId ? String(sourceDeviceId) : undefined,
             // 主机侧的远程调用通道：交给 toolRouting 用，叶子/独立模式没有
             callToolOnDevice: aiContext.callToolOnDevice,
-          });
+          }, conversationContext));
           result = dispatched.content;
         } catch (e) {
           result = `error: ${e instanceof Error ? e.message : String(e)}`;

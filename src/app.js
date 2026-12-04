@@ -151,28 +151,55 @@ function createServer() {
 
     startServer();
     // ── 在场感：她的主动搭话 ──────────────────────────────────────
-    // runner：按目的机制提示词做一次轻量模型调用（不走完整 agent 回合），
+    // runner：按目的机制提示词由共享 AgentRunner 收尾单轮 final（无工具的主动短消息），
     // 生成后回发主人 QQ 私聊。模型回 SKIP = 这轮不说（比硬找话好）。
     // 身份边界：状态按 uid 分键；回发只走 pushToOwnerPrivate（主人专属通道）。
     presenceSchedule.setPresenceRunner(async ({ prompt, uid }) => {
         const connectionAiContext = require("./ai/connectionAiContext");
+        const sessionManager = require("./session/sessionManager");
+        const localSession = require("./session/localSession");
+        const ownerIdentity = require("./services/ownerIdentity");
+        const { buildConversationContext, loadOwnerLocalTurns } = require("./services/conversationContext");
+        const { runProactiveTurn } = require("./services/proactiveRunner");
+        const modelConfigFile = require("./services/modelConfigFile");
         let ctx = null;
         try {
             ctx = await connectionAiContext.createConnectionAiContext(uid);
-            const completion = await ctx.openai.chat.completions.create({
-                model: ctx.model,
-                messages: [
-                    {
+            // uid 不能证明本地会话身份；只有 localSession 真源 + ownerIdentity 双重确认后才读私聊历史。
+            const localSessionId = String(localSession.currentSessionIdSync?.() || "").trim();
+            const ownerLocal = !!localSessionId && ownerIdentity.isOwnerLocalSession(localSessionId);
+            const parentSessionId = ownerLocal ? localSessionId : undefined;
+            const scene = { kind: ownerLocal ? "local" : "background", isOwner: ownerLocal };
+            const recentTurns = await loadOwnerLocalTurns({
+                sessionId: localSessionId, localSessionId, scene, limit: 6,
+            }, (id, limit) => sessionManager.getRecentMessages(id, limit));
+            const occurredAt = Date.now();
+            const conversationContext = buildConversationContext({
+                sessionId: "presence:" + String(uid),
+                parentSessionId,
+                actor: ownerLocal ? { id: ownerIdentity.getOwnerKey(), role: "owner" } : undefined,
+                scene,
+                trigger: { kind: "proactive", source: "presence", occurredAt },
+                request: prompt,
+                recentTurns,
+            });
+            const profile = modelConfigFile.getAgentProfile();
+            const completion = await runProactiveTurn({
+                context: {
+                    ...conversationContext,
+                    messages: [{
                         role: "system",
-                        content:
-                            (getBasePersona() || "") +
-                            "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。" +
-                            "\n不要 JSON、不要引号、不要解释、不要提到任何机制或状态。",
-                    },
-                    { role: "user", content: prompt },
-                ],
-                max_tokens: 200,
-                temperature: 0.9,
+                        content: (getBasePersona() || "") + "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。\n不要 JSON、不要引号、不要解释、不要提到任何机制或状态。",
+                    }],
+                },
+                profile,
+                model: ctx.model,
+                complete: ({ messages, model }) => ctx.openai.chat.completions.create({
+                    model,
+                    messages,
+                    max_tokens: 200,
+                    temperature: 0.9,
+                }),
             });
             const text = (completion.choices?.[0]?.message?.content || "").trim();
             if (!text || /^SKIP$/i.test(text)) {

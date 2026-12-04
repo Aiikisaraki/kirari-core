@@ -295,14 +295,18 @@ class ExtensionHost {
   }
 
   /** 取一个「可 await 方法」的服务对象；没有扩展提供时返回 null。 */
-  getService(serviceId) {
+  getService(serviceId, conversationContext) {
     const proc = this.services.get(serviceId);
     if (!proc) return null;
     return new Proxy({}, {
       get: (_t, prop) => {
         if (typeof prop !== 'string') return undefined;
         if (prop === 'then' || prop === 'catch' || prop === 'finally') return undefined;
-        return (...args) => proc.callService(serviceId, prop, { args });
+        return (...args) => {
+          const params = { args };
+          if (conversationContext !== undefined) params.conversationContext = conversationContext;
+          return proc.callService(serviceId, prop, params);
+        };
       },
     });
   }
@@ -337,8 +341,8 @@ function getExtensionHost() {
   return currentHost;
 }
 
-function getService(serviceId) {
-  return currentHost ? currentHost.getService(serviceId) : null;
+function getService(serviceId, conversationContext) {
+  return currentHost ? currentHost.getService(serviceId, conversationContext) : null;
 }
 
 module.exports = {

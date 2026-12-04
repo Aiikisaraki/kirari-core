@@ -193,6 +193,16 @@ async function withTimeout(promise, timeoutMs, name) {
  * 这个键就纯粹是路由指令，不该出现在工具的入参里。没改路由时原样返回，
  * 免得误删某个工具本来就有的 `device` 参数。
  */
+function serializeToolResult(raw) {
+  if (typeof raw === 'string') return raw;
+  try {
+    const serialized = JSON.stringify(raw);
+    return typeof serialized === 'string' ? serialized : String(raw);
+  } catch {
+    return String(raw);
+  }
+}
+
 function dropRouteArgKeys(args, route) {
   if (!route || !Array.isArray(route.dropArgKeys) || !route.dropArgKeys.length) return args;
   const next = { ...args };
@@ -275,7 +285,7 @@ async function dispatch(scopeId, name, args, ctx = {}) {
       timeoutMs,
       realName,
     );
-    const content = routeNote + truncateResult(String(raw), cap.truncateChars);
+    const content = routeNote + truncateResult(serializeToolResult(raw), cap.truncateChars);
     return { content, isError: false, capability: cap };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -298,4 +308,5 @@ module.exports = {
   resolve,
   dispatch,
   scopeKey,
+  serializeToolResult,
 };
