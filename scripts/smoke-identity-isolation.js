@@ -456,7 +456,18 @@ async function main() {
   }
   // 主人 QQ 私聊平台会话 → owner + 规范键
   const ownerBotSid = `bot-onebot-private:xxx:user:${canonicalKey}`;
-  const ownerBotSc = derive(ownerBotSid);
+  const binding = { id: 'onebot', type: 'onebot', ownerAccount: canonicalKey };
+  const ownerBotSc = derive(ownerBotSid, 'net', [binding]);
+  const bridge = (sid) => derive(sid, 'net', [binding]);
+  check('桥接主人私聊', bridge(`bot:onebot:user:${canonicalKey}`).isOwner);
+  check('嵌套群聊保留场景', bridge(`net:pc:bot:onebot:group:123:user:${canonicalKey}`).isGroup);
+  check('桥接群聊隔离', !bridge(`bot:onebot:group:123:user:${canonicalKey}`).isOwner);
+  binding.ownerAccount = FRIEND_QQ;
+  check('换绑后旧主人降为联系人', !bridge(ownerBotSid).isOwner);
+  check('换绑后新主人立即生效', bridge(`bot:onebot:user:${FRIEND_QQ}`).isOwner);
+  binding.ownerAccount = null;
+  check('解绑后失去权限', !bridge(`bot:onebot:user:${FRIEND_QQ}`).isOwner);
+  check('未知会话不得成为主人', !bridge('unknown').isOwner);
   check('★ 主人 QQ 私聊平台会话 → owner + 规范键',
     ownerBotSc.role === 'owner' && ownerBotSc.senderId === canonicalKey && !ownerBotSc.isGroup,
     `role=${ownerBotSc.role} sender=${ownerBotSc.senderId}`);

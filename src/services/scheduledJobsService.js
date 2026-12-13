@@ -7,6 +7,7 @@
 
 const { isDue, fireJob } = require('kirari-agent');
 const { jobStore } = require('../session/jobStore');
+const { OWNER_UID, ownerPresenceId, isOwnerAutomaticJob } = require('./ownerAutomaticJobs');
 
 let timer = null;
 let scanning = false;
@@ -227,6 +228,11 @@ async function scanOnce() {
     for (const job of due) {
       if (!isDue(job, now)) continue; // 双保险：sql 已过滤，这里再按共享包语义核对
       try {
+        if (['daily_brief', 'presence_tick'].includes(job.kind) && !isOwnerAutomaticJob(job)) {
+          jobStore.save({ ...job, status: 'cancelled', updatedAt: now });
+          continue;
+        }
+        const presence = job.jobId === ownerPresenceId && ['daily_brief', 'presence_tick'].includes(job.kind);
         let delivered = 0;
         if (job.kind === 'reminder') {
           // 一次性提醒超出补发窗口 = 已经没意义了：直接结掉，不补发。
@@ -240,7 +246,7 @@ async function scanOnce() {
             continue;
           }
           delivered = deliverReminder(job);
-        } else if (job.kind === 'daily_brief') {
+        } else if (job.kind === 'daily_brief' && !presence) {
           // 阶段 E：简报任务（每 uid × 08/16/22 三档）。生成成功与否都顺延，
           // 失败时 briefSchedule 内部已回滚档位锁并 warn，不会形成 15s 热循环。
           const briefSchedule = require('./briefSchedule');
@@ -251,7 +257,7 @@ async function scanOnce() {
           // 产出落在主机，叶子只拿结果——用户 2026-11-19 明确要求的行为。
           const workspaceTask = require('./workspaceTask');
           await workspaceTask.fire(job, now);
-        } else if (job.kind === 'presence_tick') {
+        } else if (presence) {
           // 在场感主动搭话（presence:tick:<uid> job）：tickPresence 内部自己判闸门
           // （安静时段/每日上限/素材）。没 fire 也会更新状态档的 nextFireAt，
           // 由下方覆盖段把 job 顺延到那个点。
@@ -291,7 +297,7 @@ async function scanOnce() {
         // 都算在状态档的 nextFireAt 里。fireJob 的 daily +24h 必须在这里覆盖回去。
         // ⚠️ nextFireAt 已经过去时（到点被安静时段挡下）不能退回 now+60s ——
         // 那会变成安静时段里每分钟热循环；改用 quietEndAfter 推到安静时段结束。
-        if (job.kind === 'presence_tick' && next.status === 'pending') {
+        if (presence && next.status === 'pending') {
           try {
             const presenceEngine = require('./presence/presenceEngine');
             const { loadOrInitPresenceState } = require('./presence/stateStore');
@@ -339,27 +345,7 @@ let proactiveTimer = null;
 async function tickProactiveIdle(now = Date.now()) {
   try {
     const presenceSchedule = require('./presence/presenceSchedule');
-    const db = require('../db/dbStorage').getDb();
-    // 对最近活跃的 uid 各检查一次（单机通常只有一个）
-    // ⚠️ 列名是 userid 不是 uid —— api_tokens 表从来没有 uid 列。
-    //
-    // 2026-12-02 线上日志：
-    //   [sched] 久未联系检查失败（已忽略）: no such column: uid
-    // 也就是说「久未联系时她主动找你说话」从 11-25 上线起一直是坏的：
-    // 每 10 分钟失败一次，被 catch 吞成一条 warn，界面上完全看不出来。
-    // 这是「她从来不主动找我」这类反馈的根源之一。
-    let rows = [];
-    try {
-      rows = db.prepare('SELECT DISTINCT userid FROM api_tokens ORDER BY userid LIMIT 10').all();
-    } catch (e2) {
-      console.warn('[sched] 读活跃用户失败，回落 uid=1:', e2 && e2.message ? e2.message : e2);
-    }
-    // 表为空（还没配过 token）时至少检查 uid=1，否则单机主人永远等不到她开口。
-    if (!rows.length) rows = [{ userid: 1 }];
-    for (const row of rows) {
-      const uid = Number(row.userid) || 1;
-      await presenceSchedule.tickProactive(uid, now, {});
-    }
+    await presenceSchedule.tickProactive(OWNER_UID, now, {});
   } catch (e) {
     console.warn('[sched] 久未联系检查失败（已忽略）:', e && e.message ? e.message : e);
   }

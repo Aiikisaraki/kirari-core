@@ -7,7 +7,7 @@
 //   2) 停机跨过 08/16/22 档时完全没有补偿，用户当天可能一份简报都没有。
 //   3) 三档 × N 用户全靠一个闭包循环，失败只 warn，无从追溯。
 //
-// 现在的形态：每个 uid × 三档一条 kind=daily_brief、recurrence=daily 的 job，
+// 现在的形态：主人三档一条 kind=daily_brief、recurrence=daily 的 job，
 // 交给阶段 C 的 scheduledJobsService 统一扫描。启动时 ensureJobs() 补齐/校正记录，
 // 到点的旧记录会被调度器扫到并补跑一次（fireJob 的 computeNextRun 会一次性跳到未来，
 // 不会把停机期间错过的每一档都补一遍）。
@@ -19,7 +19,7 @@ const { createJob } = require('kirari-agent');
 const { jobStore } = require('../session/jobStore');
 const dbStorage = require('../db/dbStorage');
 
-const BRIEF_SLOTS = [8, 16, 22];
+const { OWNER_UID, BRIEF_SLOTS } = require('./ownerAutomaticJobs');
 const JOB_ID_PREFIX = 'brief';
 
 function jobIdFor(uid, slot) {
@@ -47,58 +47,56 @@ function slotOf(job) {
 }
 
 /**
- * 补齐/校正每个用户的简报任务。启动时调用一次即可。
+ * 补齐/校正唯一主人的简报任务。启动时调用一次即可。
  * 只补「不存在的」和「已终态（fired/cancelled）的」记录；pending 记录一律不动 ——
  * 它可能是停机期间已过期的那一档，正是要留给调度器补跑的补偿信号。
  */
 async function ensureJobs(now = Date.now()) {
   let created = 0;
   let revived = 0;
-  const uids = await dbStorage.getAllUserids();
-  for (const uid of uids) {
-    for (const slot of BRIEF_SLOTS) {
-      const jobId = jobIdFor(uid, slot);
-      const existing = jobStore.get(jobId);
-      if (!existing) {
-        jobStore.save(
-          createJob({
-            jobId,
-            sessionId: sessionIdFor(uid),
-            origin: 'core',
-            uid,
-            kind: 'daily_brief',
-            title: `每日简报 ${String(slot).padStart(2, '0')}:00`,
-            payload: '',
-            dueAt: nextSlotAt(slot, now),
-            recurrence: 'daily',
-            now,
-          }),
-          'job_created',
-        );
-        created++;
-        continue;
-      }
-      // 已终态（once 语义被误用 / 被取消）时重新激活；pending 不碰（见函数头注释）。
-      if (existing.status !== 'pending') {
-        jobStore.save(
-          {
-            ...existing,
-            kind: 'daily_brief',
-            recurrence: 'daily',
-            status: 'pending',
-            dueAt: nextSlotAt(slot, now),
-            updatedAt: now,
-          },
-          'job_created',
-        );
-        revived++;
-      }
+  const uid = OWNER_UID;
+  for (const slot of BRIEF_SLOTS) {
+    const jobId = jobIdFor(uid, slot);
+    const existing = jobStore.get(jobId);
+    if (!existing) {
+      jobStore.save(
+        createJob({
+          jobId,
+          sessionId: sessionIdFor(uid),
+          origin: 'core',
+          uid,
+          kind: 'daily_brief',
+          title: `每日简报 ${String(slot).padStart(2, '0')}:00`,
+          payload: '',
+          dueAt: nextSlotAt(slot, now),
+          recurrence: 'daily',
+          now,
+        }),
+        'job_created',
+      );
+      created++;
+      continue;
+    }
+    // 已终态（once 语义被误用 / 被取消）时重新激活；pending 不碰（见函数头注释）。
+    if (existing.status !== 'pending') {
+      jobStore.save(
+        {
+          ...existing,
+          kind: 'daily_brief',
+          recurrence: 'daily',
+          status: 'pending',
+          dueAt: nextSlotAt(slot, now),
+          updatedAt: now,
+        },
+        'job_created',
+      );
+      revived++;
     }
   }
   if (created || revived) {
-    console.log(`[brief] 简报任务已就绪：新建 ${created} 条，恢复 ${revived} 条（用户 ${uids.length} 个）`);
+    console.log(`[brief] 简报任务已就绪：新建 ${created} 条，恢复 ${revived} 条`);
   }
-  return { users: uids.length, created, revived };
+  return { users: 1, created, revived };
 }
 
 /**

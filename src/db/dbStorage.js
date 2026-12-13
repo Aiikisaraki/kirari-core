@@ -1,5 +1,4 @@
 const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
@@ -687,27 +686,6 @@ module.exports = {
   getClient: async (clientId) => db.prepare('SELECT client_id, userid, public_key FROM api_clients WHERE client_id = ?').get(clientId),
 
   // ---- 用户账号（独立部署服务端时使用，uid 从 100000 起）----
-  allocateUid: async () => {
-    const row = db.prepare('SELECT MAX(uid) AS m FROM users WHERE uid >= 100000').get();
-    return (row?.m ?? 99999) + 1;
-  },
-  registerUser: async (username, password) => {
-    const uid = await module.exports.allocateUid();
-    const passwordHash = await bcrypt.hash(password, 12);
-    try {
-      db.prepare('INSERT INTO users (uid, username, password_hash) VALUES (?, ?, ?)').run(uid, username, passwordHash);
-      return uid;
-    } catch {
-      return null; // 用户名唯一约束冲突
-    }
-  },
-  verifyUser: async (username, password) => {
-    const row = db.prepare('SELECT uid, password_hash FROM users WHERE username = ?').get(username);
-    if (!row || !row.password_hash) return null;
-    const ok = await bcrypt.compare(password, row.password_hash);
-    return ok ? row.uid : null;
-  },
-
   // ---- 用户位置（按 uid 持久化；来源 user=对话中提供，ip=公网 IP 归属地兜底）----
   getUserLocation: async (userid, scope) => {
     // scope 非空 → 机器人客人账号的独立位置记忆（bot_locations 表）
@@ -799,7 +777,6 @@ module.exports = {
     }
     return true;
   },
-  getUser: async (uid) => db.prepare('SELECT uid, username FROM users WHERE uid = ?').get(uid),
 
   // ---- 每日简报（主动感知的"当日记忆"）----
   // 按 userid + date 去重，每天仅一份。brief_text 为 LLM 压缩后的要点文本，topics_json 为可选主题标签。
@@ -827,18 +804,6 @@ module.exports = {
   // 列出所有需要预生成简报的用户。
   // 阶段 E 修正：过去只查 api_tokens，控制台账户（模型套存在 model_profiles /
   // settings_kv，且 uid=1 靠 config.json）根本没有 token 行，于是永远漏跑。
-  // 现在以 users 为主表并集 api_tokens：注册过就有资格，配置不全由生成时跳过。
-  getAllUserids: async () => {
-    const rows = db
-      .prepare(
-        `SELECT uid AS userid FROM users
-         UNION
-         SELECT userid FROM api_tokens WHERE token IS NOT NULL AND token != ''
-         ORDER BY userid`,
-      )
-      .all();
-    return rows.map((r) => r.userid);
-  },
 
   // ---- 长期记忆 DAO（memories 表）----
   // 只做存取，不做「该不该记」的判断——判断在 services/memory.js。

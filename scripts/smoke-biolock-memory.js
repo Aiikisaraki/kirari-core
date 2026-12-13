@@ -78,7 +78,13 @@ stub(path.join(ROOT, 'src/services/presence/presenceSchedule'), {
   const biolock = require(path.join(ROOT, 'src/services/biliBiolock'));
 
   section('真实执行 tick()');
-  await biolock.tick(Date.now());
+  const random = Math.random;
+  try {
+    Math.random = () => 0.5;
+    await biolock.tick(new Date(2026, 11, 2, 12).getTime());
+  } finally {
+    Math.random = random;
+  }
 
   section('写记忆是否真的发生');
   check('memory.remember 被调用', remembered.length > 0, remembered.length + ' 条');

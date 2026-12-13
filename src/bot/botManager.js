@@ -89,39 +89,27 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
     //    也不能写进只有两个人的本机会话——否则主人在群里 @ 她一句，
     //    这条群聊消息就混进了私聊历史，之后她在私聊里"记得"群里的内容，
     //    反向也会把私聊里商量过的事在群里说出来（2026-11-19 用户报的隐私问题）。
-    // ── 2026-11-20 规范化：比对前归一 ──────────────────────────────────
-    // 原来这里是 `incoming.senderId === owner`。initiator 的 senderId 是
-    // 平台传来的真实 QQ 号，owner 来自适配器配置，通常一致；但两者只要有一侧
-    // 是历史别名（'_local' / 带空白 / 大小写差异），主人就会被当成客人：
-    // 消息不再并入主对话、role 掉成 user、sessionId 变成 bot-*，
-    // 于是「网页能看到的记忆/任务，QQ 里看不到」——正是用户报的那个现象。
-    // 现在两侧归一再比，写法和读法不同也认成同一个人。
-    const owner = String(ownerAccount || '');
-    const isOwnerAccount = !!owner && !incoming.isGroup
-        && require('../services/ownerIdentity').samePerson(incoming.senderId, owner);
+    const isOwnerAccount = require('../services/ownerIdentity').isBoundOwnerPrivate(
+        incoming.senderId, ownerAccount, !incoming.isGroup,
+    );
 
-    // 身份不是「主人 / 客人」二元：每个说话的人都有自己的档案与记忆池，
-    // role 只表达管理权限（owner 最高），不决定她记得谁。
-    // 首次见到的人自动建档；configuredOwner 只用来给"配置里指定的那个账号"兜底授予 owner。
+    // Contact records retain social history. This message's permissions come from the binding.
     const personKey = String(incoming.senderId || '');
-    let role = 'user';
+    const role = isOwnerAccount ? 'owner' : 'user';
     try {
-        const person = await memory.touchPerson(
+        await memory.touchPerson(
             {
                 personKey,
                 displayName: incoming.senderName || null,
                 platform: incoming.adapterId,
-                // 配置里的 owner 账号首次出现时授予 owner；其余保持原角色
                 role: isOwnerAccount ? 'owner' : undefined,
             },
             { sessionId: incoming.conversationKey },
         );
-        role = person?.role || (isOwnerAccount ? 'owner' : 'user');
     } catch (e) {
         console.warn('[bot] 人物档案更新失败（已忽略）:', e?.message || e);
-        role = isOwnerAccount ? 'owner' : 'user';
     }
-    const isOwner = role === 'owner';
+    const isOwner = isOwnerAccount;
 
     const sessionId = isOwnerAccount
         ? await localSession.ensureLocalSessionId()
@@ -138,7 +126,7 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
     // 私人知识库：先本地检索，把片段随请求带上（与桌宠版 chat-session-service 同做法）
     let kbContext = null;
     try {
-        const hits = await userKnowledge.search(incoming.text, 5);
+        const hits = isOwner ? await userKnowledge.search(incoming.text, 5) : [];
         if (hits.length) kbContext = hits;
     } catch {
         /* 检索失败不该挡住回复 */

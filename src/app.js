@@ -39,7 +39,7 @@ const { homeDir: kirariHomeDir } = require("./kirariHome");
 const extensionHostModule = require("./extensions/host");
 
 // 每日简报（"每日记忆"）的调度已迁到落库任务表（阶段 E）：
-// 每个 uid × 08/16/22 三档一条 daily_brief job，由 scheduledJobsService 统一扫描。
+// 主人 08/16/22 三档各一条 daily_brief job，由 scheduledJobsService 统一扫描。
 // 好处：重启不丢触发、停机跨档只补跑一次、生成过程留事件、三档不再靠进程内递归。
 // 对话时的 ensureDailyBrief 仍是兜底（三档全错过时的首句也能拿到简报）。
 
@@ -228,22 +228,21 @@ function createServer() {
     });
     presenceSchedule.setFocusProvider(() => false); // 专注模式第二版接控制台设置
 
-    // 阶段 E：先把简报任务补齐（每 uid × 三档），再启动统一调度器。
-    // 已过期但仍是 pending 的旧 job 会被调度器在启动首扫时补跑一次。
-    void briefSchedule
-      .ensureJobs()
+    // 先停用旧账户的自动任务，再补齐唯一主人的任务。
+    const { OWNER_UID, retireLegacyAutomaticJobs } = require("./services/ownerAutomaticJobs");
+    try {
+        retireLegacyAutomaticJobs();
+    } catch (e) {
+        // 扫描器仍会拦截旧自动任务。
+        console.warn("[sched] 停用旧自动任务失败:", e?.message || e);
+    }
+    void briefSchedule.ensureJobs()
       .catch((e) => console.warn("[brief] 初始化简报任务失败:", e?.message || e));
-    // 在场感：给每个活跃 uid 补一条 presence_tick 任务（在调度器启动之后立即补，
-    // 异步执行不阻塞监听；顺延逻辑在 scanOnce 的覆盖段）。
-    void (async () => {
-        try {
-            const dbStorage = require("./db/dbStorage");
-            const uids = await dbStorage.getAllUserids();
-            for (const uid of uids) presenceSchedule.ensureJob(uid);
-        } catch (e) {
-            console.warn("[presence] 初始化 tick 任务失败:", e?.message || e);
-        }
-    })();
+    try {
+        presenceSchedule.ensureJob(OWNER_UID);
+    } catch (e) {
+        console.warn("[presence] 初始化 tick 任务失败:", e?.message || e);
+    }
     // 阶段 C：持久化定时任务调度器（提醒落库、重启补跑不丢；阶段 E 起也负责简报）。
     scheduledJobsService.start();
     // 回收闲置的 AI 上下文（HTTP 接入没有连接概念，靠空闲超时释放）。

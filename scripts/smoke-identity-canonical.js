@@ -121,6 +121,13 @@ async function main() {
   for (const v of ['', '   ', null, undefined]) {
     check(`canonicalIdentity(${JSON.stringify(v)}) === ''`, ownerIdentity.canonicalIdentity(v) === '');
   }
+  const boundPrivate = ownerIdentity.isBoundOwnerPrivate;
+  check('已绑定的主人私聊可并入主会话', boundPrivate(OWNER_QQ, OWNER_QQ, true));
+  check('主人群聊没有私聊权限', !boundPrivate(OWNER_QQ, OWNER_QQ, false));
+  check('联系人不会继承主人权限', !boundPrivate(FRIEND_QQ, OWNER_QQ, true));
+  check('内部主人别名和主会话 ID 都不能凭协议消息认证',
+    ['_local', '1', LOCAL_SID].every(id => !boundPrivate(id, OWNER_QQ, true)));
+  check('空绑定不会识别主人', !boundPrivate('', '', true));
   check('samePerson(空, 主人) === false', ownerIdentity.samePerson('', OWNER_QQ) === false);
   check('samePerson(主人, 空) === false', ownerIdentity.samePerson(OWNER_QQ, '') === false);
 

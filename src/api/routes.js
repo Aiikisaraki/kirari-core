@@ -350,7 +350,7 @@ function setupBotChatRoute(app) {
         chatType: body.chatType,
         groupId: body.groupId,
         userId: body.userId,
-        sessionId: body.sessionId,
+        // 外部请求只允许使用平台映射的会话，避免与本机或其他联系人串线。
       });
     } catch (e) {
       return res.status(400).json({
@@ -366,41 +366,19 @@ function setupBotChatRoute(app) {
     // 模型配置取自哪个账号：默认用内置账号，运维可在 .env 里改。
     const modelUid = Number(process.env.BOT_MODEL_UID || BUILTIN_UID);
 
-    // 私人知识库随请求携带（客户端本地检索好附上来，后端零存储）。
-    // 不带就是 null，公用知识源照常在服务端检索 —— 两条路互不影响。
-    const kbContext = sanitizeKbContext(body.kbContext);
-
-    // ── 场合信息（2026-11-20 三入口统一身份的收尾）────────────────────
-    // /v1/chat 是协议端（OneBot 等）带 BOT_TOKEN 调进来的桥接入口。它以前不传
-    // scene，下游 role 全降级成 user、memory 只能靠 sessionId 猜 counterpartId。
-    // 信任模型与 botManager.handleIncoming 完全一致：
-    //   · senderId 取协议端给的 userId（这就是"谁在说话"）
-    //   · role / isOwner 由**服务端查 people 表**决定，绝不读 body 自报的 role
-    //     （否则任何拿到 BOT_TOKEN 的协议端都能自称 owner —— 正是要堵死的洞）
-    //   · trustedLocal = false：外部桥接入口永远不算"本机可信入口"
-    //   · 主人私聊入口身份键 = ownerIdentity 的规范键（与网页/桌宠同一个值）
+    // 外部桥接的账号、平台及场景由映射器统一生成，忽略自报的本机会话键。
     const senderId = String(identity.userId || '').trim();
-    let personRole = 'user';
-    try {
-      const person = senderId ? await dbStorage.getPerson(senderId) : null;
-      if (person && (person.role === 'owner' || person.role === 'admin')) {
-        personRole = person.role;
-      }
-    } catch { /* 查不到就当普通用户，fail-closed */ }
     const isPrivate = identity.chatType === 'private';
-    // 2026-11-20 规范化：身份比较统一走 samePerson（两侧先归一），
-    // 不再写 senderId === getOwnerKey()。这样将来任何入口传来历史别名
-    // （_local / 本机会话 UUID）也不会被误判成「不是主人」。
-    const isOwnerHere = personRole === 'owner' && isPrivate
-      && ownerIdentity.samePerson(senderId, ownerIdentity.getOwnerKey());
+    const isOwnerHere = ownerIdentity.sceneFromSessionId(identity.sessionId).isOwner;
+    const kbContext = isOwnerHere ? sanitizeKbContext(body.kbContext) : null;
     const bridgeScene = {
       chatType: identity.chatType,
       isGroup: !isPrivate,
       groupId: identity.groupId || '',
-      senderId: isOwnerHere ? ownerIdentity.getOwnerKey() : senderId,
+      senderId,
       senderName: typeof body.nickname === 'string' ? body.nickname.slice(0, 40) : '',
       isOwner: isOwnerHere,
-      role: isOwnerHere ? 'owner' : personRole,
+      role: isOwnerHere ? 'owner' : 'user',
       trustedLocal: false,
       platform: identity.platform,
     };

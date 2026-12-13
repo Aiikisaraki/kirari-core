@@ -135,7 +135,8 @@ function buildHostExecutor(modelUid) {
 
     // 叶子自带的私人知识库检索结果：存在叶子本地，主机没有别的途径拿到。
     // 不传下去的话「叶子端配了知识库」在这条链路里就静默失效了。
-    const kb = Array.isArray(kbContext) && kbContext.length ? kbContext : null;
+    const scene = ownerIdentity.sceneFromSessionId(sessionId);
+    const kb = scene.isOwner && Array.isArray(kbContext) && kbContext.length ? kbContext : null;
 
     try {
       const reply = await aiReplyService.getReply({
@@ -152,9 +153,9 @@ function buildHostExecutor(modelUid) {
         kbContext: kb,
         // 组网身份：按真实发信人从 sessionId 服务端派生，不读帧里自报字段。
         // 叶子都是主人设备（配对凭据已鉴权），本机会话 → 主人 owner；
-        // 若真是协议端转发的平台会话，则按 QQ 号查 people 表定 owner/user。
+        // 若真是协议端转发的平台会话，则按当前适配器绑定和私聊场景确认权限。
         // 不传 scene 会让 relayed 消息在主机被当成 user，读不到主人自己的记忆/任务。
-        scene: ownerIdentity.sceneFromSessionId(sessionId),
+        scene,
         ws: null,
         // 请求来源（阶段 5）：这条对话来自哪台设备。
         // 主机据此让「模型没点名时，工具默认在请求方自己那台跑」——
@@ -391,6 +392,7 @@ async function start() {
     onRelayBusy: (frame) => {
       log(`拒绝了上行请求：${frame?.reason || "主机忙"}`);
     },
+    readSyncConfig: () => modelConfigFile.getProfileSnapshot(),
     onConfigChanged: applyConfigChange,
     onConfigPush: (frame) => {
       // 叶子侧：收到主机下发。写进同一份 config.json（与桌面端同行为）。

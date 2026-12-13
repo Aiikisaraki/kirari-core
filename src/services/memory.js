@@ -14,9 +14,7 @@
 //   内容轴 about_person —— 这条记忆说的是谁的事。A 转述「B 失恋了」时，
 //                     池子是 A 的，内容关于 B。两者不同，判断"能不能讲"时都要看。
 //
-// 以及一个独立的权限轴 role（在 people 表里）：
-//   owner / admin / user —— 只表达**管理权限**（谁能改她的设置、查她的内部状态），
-//   绝不参与记忆归属与可见性判断。主人也只是一套独立的池子，不比别人多一份。
+// 当前入口确认的主人私聊使用 owner::local。历史联系人角色不能授予此权限。
 //
 // ★ 2026-11-20 补充第三个轴（用户提出的）：可信度 epistemic
 //   「谁在说话也是一个很重要的考量，要是我随便说一个别人的信息怎么办，
@@ -49,6 +47,10 @@ const { paths } = require('../dataDir');
 
 // ── subject 构造 ──────────────────────────────────────────────────────
 /** 某个人自己的记忆池。 */
+const OWNER_POOL = "owner::local";
+function ownerPrivate(id) {
+  return id.role === "owner" && !id.isGroup && !!id.counterpartId && id.counterpartId !== "unknown";
+}
 const PERSON = (key) => `person::${key}`;
 /**
  * 她自己的长期事实池（关于她本身、她的设定、她的成长）。
@@ -297,7 +299,7 @@ function resolveIdentity(ctx = {}) {
     sessionId,
     uid: ctx.uid != null ? ctx.uid : 'anon',
     counterpartId,
-    role: ctx.role || null, // 未显式给则由调用方查 people 表后补
+    role: ctx.role || null,
     isGroup,
     sceneScope: ctx.sceneScope || sceneScopeFromSession(sessionId),
     displayName: ctx.displayName || null,
@@ -330,7 +332,8 @@ function resolveSubjects(ctx = {}, identity = null) {
   // 当前场合的公共池
   if (id.isGroup) subs.push(SCENE(id.sceneScope));
   // 此刻这个人的独立记忆池 —— 换人即换池
-  if (id.counterpartId && id.counterpartId !== 'unknown') subs.push(PERSON(id.counterpartId));
+  if (ownerPrivate(id)) subs.push(OWNER_POOL);
+  else if (id.counterpartId && id.counterpartId !== 'unknown') subs.push(PERSON(id.counterpartId));
   // 谁的池都不属于的世界常识
   subs.push(GLOBAL);
   return [...new Set(subs)];
@@ -349,6 +352,7 @@ function isMemoryVisible(mem, identity) {
   const subject = String(mem.subject || '');
   const vis = String(mem.visibility || 'private');
   const cp = identity.counterpartId;
+  if (subject === OWNER_POOL && !ownerPrivate(identity)) return false;
 
   // (0) 身份不明 → 一律不可读。
   //     判据缺口曾在这里：下面第 (1) 条写的是 `slice(8) !== cp`，
@@ -379,6 +383,7 @@ function isMemoryVisible(mem, identity) {
     // 关于自己池里的私事 → 本人可以听
     if (!about) {
       const own =
+        subject === OWNER_POOL ||
         (subject.startsWith('person::') && subject.slice('person::'.length) === cp) ||
         (subject.startsWith('self::') && identity.role === 'owner');
       if (!own) return false;
@@ -430,7 +435,7 @@ function scoreMemory(mem, queryTokens, ctxSubjects) {
 /** 按池分组的中文标签。 */
 function groupLabel(subject) {
   if (subject.startsWith('self::')) return '关于你自己和这段关系';
-  if (subject.startsWith('person::')) return '关于此刻跟你说话的人';
+  if (subject === OWNER_POOL || subject.startsWith('person::')) return '关于此刻跟你说话的人';
   if (subject.startsWith('scene::')) return '这个场合里大家的事';
   return '你记得的常识与约定';
 }
@@ -639,6 +644,7 @@ async function buildMemoryBlock(ctx = {}, query = '', opts = {}) {
   //     由 disclosureFor 决定能说到什么程度（VAGUE / DEIDENTIFY / SEALED）
   //   · secret 硬红线 → 跨池一律不进入，连暗示的机会都不给
   const usable = (rows || []).filter((m) => {
+    if (m.subject === OWNER_POOL) return isMemoryVisible(m, identity);
     const crossed = m._aboutMe || m._viaLink || m._askedAbout;
     if (crossed) {
       // 跨池素材：secret 绝不跨池；群聊里也不跨池（场合闸门优先）
@@ -1004,6 +1010,8 @@ async function remember(input = {}, ctx = {}) {
   }
 
   // 内容归属：显式 aboutPerson 优先；否则一对一里默认就是关于对方
+  if (subject === OWNER_POOL && !ownerPrivate(identity)) return { ok: false, reason: "owner_only" };
+  const pool = () => (ownerPrivate(identity) && subject === PERSON(cp) ? OWNER_POOL : subject);
   const aboutPerson =
     input.aboutPerson != null ? String(input.aboutPerson) : !identity.isGroup && subject.startsWith('person::') ? cp : null;
   // 可见性推导：
@@ -1021,14 +1029,14 @@ async function remember(input = {}, ctx = {}) {
 
   // 去重：同池同内容不重复记，只刷新重要度
   try {
-    const exist = await store.findMemoryByContent(subject, content);
+    const exist = await store.findMemoryByContent(pool(), content);
     if (exist) {
       if (input.importance && Number(input.importance) > (exist.importance || 3)) {
         await store.updateMemory(exist.id, { importance: Number(input.importance) });
       }
       return { ok: true, id: exist.id, duplicate: true };
     }
-    const before = await store.listMemories([subject], { limit: 200 });
+    const before = await store.listMemories([pool()], { limit: 200 });
     const norm = normalizeForDedupe(content);
     for (const row of before || []) {
       if (normalizeForDedupe(row.content) === norm) return { ok: true, id: row.id, duplicate: true };
@@ -1082,13 +1090,14 @@ async function remember(input = {}, ctx = {}) {
     }
   }
 
+  const personal = pool() === OWNER_POOL;
   const id = await store.addMemory({
-    subject,
+    subject: personal ? OWNER_POOL : subject,
     kind: ['fact', 'preference', 'event', 'rule'].includes(input.kind) ? input.kind : 'fact',
     content,
     visibility,
     originSession: identity.sessionId || null,
-    aboutPerson,
+    aboutPerson: personal && aboutPerson === cp ? null : aboutPerson,
     source: ['self', 'told', 'observed'].includes(input.source) ? input.source : 'told',
     importance: Number(input.importance) || 3,
     epistemic: epi.epistemic,

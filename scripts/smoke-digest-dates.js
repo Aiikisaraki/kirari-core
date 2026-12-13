@@ -34,7 +34,7 @@ const dbStorage = require(path.join(ROOT, 'src/db/dbStorage'));
 const db = dbStorage.getDb();
 const dg = require(path.join(ROOT, 'src/services/biliDigest'));
 
-const now = new Date('2026-12-02T12:00:00+08:00').getTime();
+const now = new Date(2026, 11, 2, 12).getTime();
 const utc = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const ins = (title, ms, bv) => db.prepare('INSERT INTO memories (subject,kind,content,visibility,source,importance,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
   .run('self::1', 'event', '[B站见闻·她自己的经历] 刷到《' + title + '》（测试） ' + bv, 'private', 'observed', 4, utc(ms), utc(ms));

@@ -20,7 +20,7 @@ Kirari Core 是 Kirari 的智能机器人助手本体，当前版本 `0.8.1`。�
 - `better-sqlite3` / SQLite
 - OpenAI SDK，兼容 OpenAI API 格式
 - `sharp` 图片解码与处理
-- `bcryptjs`、`dotenv`
+- `dotenv`
 - `nodemon`、`concurrently`
 
 ## 目录职责

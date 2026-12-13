@@ -1,60 +1,77 @@
-// scripts/smoke-proactive-idle.js
-// 「久未联系检查」的回归（2026-12-02 报障）。
-//
-// 线上日志：
-//   [sched] 久未联系检查失败（已忽略）: no such column: uid
-//
-// 根因：SQL 写的是 `SELECT DISTINCT uid FROM api_tokens`，
-// 但 api_tokens 表的列名是 **userid**（见 dbStorage.js 建表语句）。
-// 结果「久未联系时她主动找你说话」从 11-25 上线起一直是坏的 ——
-// 每 10 分钟失败一次，被 catch 吞成一条 warn，界面上完全看不出来。
-//
-// 这份测试钉住：这条 SQL 必须能在真实 schema 上跑通，且能取到 uid。
+'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kirari-pidle-'));
+// Run through test-core.cjs, which supplies an isolated SQLite home.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kirari-owner-jobs-'));
 process.env.KIRARI_HOME = tmp;
-process.env.PET_API_DATA_DIR = tmp;
 
-let checks = 0;
-let failures = 0;
-function section(t) { console.log('\n=== ' + t + ' ==='); }
-function check(name, cond, detail) {
-  checks += 1;
-  if (cond) console.log('  \u2713 ' + name + (detail ? '  (' + detail + ')' : ''));
-  else { failures += 1; console.log('  \u2717 ' + name + (detail ? '  (' + detail + ')' : '')); }
+const db = require('../src/db/dbStorage').getDb();
+const { jobStore } = require('../src/session/jobStore');
+const brief = require('../src/services/briefSchedule');
+const presence = require('../src/services/presence/presenceSchedule');
+const scheduler = require('../src/services/scheduledJobsService');
+const now = Date.now();
+const oldUid = 100001;
+const history = [
+  ['brief:100001:8', oldUid, 'daily_brief', now - 1000],
+  ['presence:tick:100001', oldUid, 'daily_brief', now + 60000],
+  ['brief:1:16-copy', 1, 'daily_brief', now - 1000],
+  ['presence:tick:1-copy', 1, 'presence_tick', now - 1000],
+];
+const calls = [];
+brief.fireDailyBrief = async job => calls.push(['brief', job.uid, job.jobId]);
+presence.tickPresence = async uid => { calls.push(['presence', uid]); return { fired: false }; };
+presence.tickProactive = async uid => calls.push(['idle', uid]);
+
+function seed(jobId, uid, kind, dueAt, status = 'pending') {
+  jobStore.save({
+    jobId, sessionId: 'fixture', origin: 'core', uid, kind,
+    title: 'fixture', payload: '', recurrence: 'daily',
+    status, dueAt, createdAt: now, updatedAt: now,
+  });
 }
 
-const ROOT = path.resolve(__dirname, '..');
-const dbStorage = require(path.join(ROOT, 'src/db/dbStorage'));
-const db = dbStorage.getDb();
+async function main() {
+  db.prepare('INSERT INTO users (uid, username, password_hash) VALUES (?, ?, ?)').run(oldUid, 'legacy', '');
+  db.prepare('INSERT INTO api_tokens (userid, token, view_password) VALUES (?, ?, ?)').run(oldUid, 'fixture', '');
+  for (const row of history) seed(...row);
+  seed('brief:1:8', 1, 'daily_brief', now - 1000);
+  seed('presence:tick:1', 1, 'daily_brief', now - 1000);
+  seed('legacy-contact-reminder', oldUid, 'reminder', now + 60000);
+  seed('brief:100001:22', oldUid, 'daily_brief', now - 5000, 'fired');
 
-section('schema 事实：api_tokens 有 userid、没有 uid');
-const cols = db.prepare('PRAGMA table_info(api_tokens)').all().map((c) => c.name);
-check('有 userid 列', cols.includes('userid'), cols.slice(0, 6).join(','));
-check('没有 uid 列（这正是原 bug）', !cols.includes('uid'));
+  const { retireLegacyAutomaticJobs, OWNER_UID } = require('../src/services/ownerAutomaticJobs');
+  assert.equal(retireLegacyAutomaticJobs(now), history.length);
+  assert.equal(retireLegacyAutomaticJobs(now + 1), 0);
+  for (const [jobId] of history) assert.equal(jobStore.get(jobId).status, 'cancelled');
+  assert.equal(jobStore.get('legacy-contact-reminder').status, 'pending');
+  assert.equal(jobStore.get('brief:100001:22').status, 'fired');
 
-section('原 SQL 会报错（复现）');
-let oldErr = null;
-try { db.prepare('SELECT DISTINCT uid FROM api_tokens ORDER BY uid LIMIT 10').all(); } catch (e) { oldErr = e.message; }
-check('SELECT DISTINCT uid 确实报 no such column', !!oldErr && /no such column/.test(oldErr), oldErr || '');
+  assert.equal((await brief.ensureJobs(now)).created, 2);
+  assert.equal((await brief.ensureJobs(now)).created, 0);
+  presence.ensureJob(OWNER_UID, now);
+  presence.ensureJob(OWNER_UID, now + 1);
+  assert.equal(jobStore.get('brief:1:8').dueAt, now - 1000);
+  assert.equal(jobStore.get('presence:tick:1').dueAt, now - 1000);
+  assert.equal(jobStore.get('brief:100001:16'), undefined);
 
-section('修复后的 SQL 能跑通');
-let newRows = null, newErr = null;
-try { newRows = db.prepare('SELECT DISTINCT userid FROM api_tokens ORDER BY userid LIMIT 10').all(); } catch (e) { newErr = e.message; }
-check('SELECT DISTINCT userid 不报错', newErr === null, newErr || 'ok');
-check('空表时返回数组', Array.isArray(newRows));
+  // A legacy job arriving after startup still cannot reach a runner.
+  seed('brief:100001:16', oldUid, 'daily_brief', now - 1000);
+  await scheduler.scanOnce();
+  await scheduler.scanOnce();
+  await scheduler.tickProactiveIdle(now);
+  assert.deepEqual(calls, [['brief', 1, 'brief:1:8'], ['presence', 1], ['idle', 1]]);
+  assert.equal(jobStore.get('brief:100001:16').status, 'cancelled');
+  assert.ok(jobStore.get('brief:1:8').dueAt > now);
+  assert.ok(jobStore.get('presence:tick:1').dueAt > now);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE uid = ?').get(oldUid).n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE userid = ?').get(oldUid).n, 1);
+}
 
-section('源码静态检查：不能再出现裸 uid 列名');
-const src = fs.readFileSync(path.join(ROOT, 'src/services/scheduledJobsService.js'), 'utf8');
-check('不再有 SELECT DISTINCT uid FROM api_tokens', src.indexOf('DISTINCT uid FROM api_tokens') < 0);
-check('改用了 userid', src.indexOf('DISTINCT userid FROM api_tokens') >= 0);
-check('row.userid 被读取', src.indexOf('Number(row.userid)') >= 0);
-check('空表回落到 uid=1', src.indexOf('rows = [{ userid: 1 }]') >= 0);
-
-try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
-console.log('\n共 ' + checks + ' 项检查，失败 ' + failures + ' 项');
-if (failures > 0) process.exitCode = 1;
+main().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => {
+  db.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

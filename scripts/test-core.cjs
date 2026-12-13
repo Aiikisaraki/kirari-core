@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const suites = [
   'bili-dedup', 'bili-digest', 'biolock-memory', 'conversation-context',
   'device-block', 'digest-dates', 'guest-delivery', 'identity-canonical',
-  'identity-isolation', 'memory-disclosure', 'memory-judge', 'persona-file',
+  'identity-isolation', 'memory-disclosure', 'memory-judge', 'owner-memory', 'persona-file',
   'proactive-idle', 'proactive-runner', 'proactive', 'prompt-voice', 'social',
   'stale-jobs', 'thinking', 'tool-routing', 'work-report', 'workspace',
 ];
