@@ -185,6 +185,14 @@ ws://127.0.0.1:9089/ws?token=<session-or-builtin-token>
 - 速率限制和更严格的消息长度限制仍属于后续增强项。
 - 第三方 QQ 协议端已因法律风险下架，不再内置或推荐；QQ 接入统一走官方机器人。OneBot 仅作为通用协议端保留，其群号、用户与会话映射及富媒体编解码仍在完善。
 
+## 本地回归测试
+
+安装依赖并构建相邻的 kirari-net 后，运行 `npm test` 或 `node scripts/test-core.cjs`。只测指定场景可运行 `node scripts/test-core.cjs conversation-context identity-isolation`。
+
+每组在独立子进程和临时目录里运行，复用本机依赖，不复制仓库的 .env 和 data。单组超时 60 秒。失败时会打印脚本输出，汇总后返回非零退出码。部署探针、真实账号和在线模型联调不在默认范围内。
+
+新增检查请先确认使用临时数据与模拟服务，再将 smoke- 文件名中间的部分加入 scripts/test-core.cjs 的 suites 清单。临时目录不能阻止脚本主动联网或访问绝对路径。
+
 ## 许可证与外部服务
 
 - 代码采用 [MIT License](./LICENSE)。
