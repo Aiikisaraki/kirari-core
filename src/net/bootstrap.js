@@ -235,6 +235,10 @@ async function runLocalToolCall(frame) {
   try {
     // 走 dispatch 的**本地路径**：这里绝不能带 sourceDeviceId（否则又会想远程转发），
     // 也不能带 @device: 前缀（主机发来时已经剥掉了，名字就是本机的真实工具名）。
+    if (/^(mcp|skill)__/.test(name) && !require("../mcp/mcpManager").getLocalToolNames().has(name)) {
+      reply({ ok: false, error: "该工具已停用或移除" });
+      return;
+    }
     const dispatched = await capabilities.dispatch("net:remote", name, frame.args || {}, {
       origin: "net-remote",
       sessionId: frame.sessionId,
@@ -260,24 +264,18 @@ function reportLocalToolCaps() {
   if (!manager || typeof manager.reportToolCaps !== "function") return false;
   try {
     const mcp = require("../mcp/mcpManager");
-    const servers = Array.isArray(mcp.readMcpServers()) ? mcp.readMcpServers() : [];
-    const skills = Array.isArray(mcp.readSkills()) ? mcp.readSkills() : [];
-    const toolNames = Array.isArray(mcp.getLocalToolNames()) ? mcp.getLocalToolNames() : [];
+    const names = [...mcp.getLocalToolNames()];
+    const toolNames = names.flatMap(name => {
+      const match = /^(mcp|skill)__(.+?)__.+$/.exec(name);
+      if (!match) return [];
+      const source = match[1] === "mcp" ? "mcp" : "skill";
+      return [{ name, source, owner: match[2] }];
+    });
     return manager.reportToolCaps({
-      mcpServers: servers
-        .map((s) => (s && typeof s.name === "string" ? s.name : ""))
-        .filter(Boolean),
-      skills: skills.map((s) => s.id).filter(Boolean),
-      toolNames: toolNames
-        .map((nm) => {
-          if (typeof nm !== "string" || !nm) return null;
-          return {
-            name: nm,
-            source: nm.startsWith("skill__") ? "skill" : "mcp",
-            owner: nm.split("__")[0],
-          };
-        })
-        .filter(Boolean),
+      environment: [],
+      mcpServers: [...new Set(toolNames.filter(t => t.source === "mcp").map(t => t.owner))],
+      skills: [...new Set(toolNames.filter(t => t.source === "skill").map(t => t.owner))],
+      toolNames,
     });
   } catch (e) {
     console.warn(`[net] 上报工具能力失败: ${e?.message || e}`);
@@ -379,7 +377,11 @@ function migrateLegacyEnvRole() {
 async function start() {
   const modelUid = Number(process.env.BOT_MODEL_UID || 1);
 
+  require("../mcp/mcpManager").onToolsChanged(() => {
+    if (manager?.snapshot().leafStatus === "connected") reportLocalToolCaps();
+  });
   manager = new NetManager(NET_DIR, {
+    runtime: { product: "core", version: require("../../package.json").version },
     // 组网包自己的日志已经带 [net] 前缀了，这里不要再加一层（否则出现 "[net] [net] ..."）
     onLog: (message) => console.log(message),
     onFallbackNotice: (message) => console.warn(`⚠️ [net] ${message}`),

@@ -286,6 +286,8 @@ function listDevices() {
     deviceId: m.deviceId,
     name: m.name || m.deviceId.slice(0, 8),
     online: !!m.online,
+    runtime: m.runtime,
+    caps: m.online ? capsOf(m.deviceId) : null,
   }));
 }
 

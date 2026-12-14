@@ -1277,11 +1277,14 @@ function setupConsoleRoutes(app) {
         try {
             const routing = require("../services/toolRouting");
             const devices = routing.listDevices().map((d) => {
-                const caps = routing.capsOf(d.deviceId) || null;
+                const caps = d.caps || null;
                 return {
                     deviceId: d.deviceId,
                     name: d.name,
                     online: !!d.online,
+                    runtime: d.runtime,
+                    reported: !!caps,
+                    environment: caps?.environment,
                     // 叶子自报的工具清单（可能还没上报，那时是 null）
                     mcpServers: caps ? caps.mcpServers || [] : [],
                     skills: caps ? caps.skills || [] : [],

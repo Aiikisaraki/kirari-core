@@ -227,7 +227,10 @@ async function dispatch(scopeId, name, args, ctx = {}) {
   try {
     // 把 args 也传进去：模型常常不用 @device: 前缀，而是把设备塞在参数里
     // （{"device": "书房"}）或直接挂在工具名前面（「书房 read_file」）。
-    route = routing ? routing.decide(ctx, name, args) : null;
+    // 节点查询由持有全网快照的中心处理，包括来自叶子的对话。
+        if (!(name === "self_read" && String(args?.topic).toLowerCase() === "nodes")) {
+            route = routing ? routing.decide(ctx, name, args) : null;
+        }
   } catch (e) {
     // 路由判定炸了不能影响工具本身：退回本地执行
     console.warn('[capabilities] 工具路由判定失败（按本地执行）:', e?.message || e);

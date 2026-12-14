@@ -95,5 +95,15 @@ check('叶子来源但列表为空时，不谎称"没有其它在线设备"之�
   assert.ok(!s.includes('undefined'));
 });
 
+check("在线设备能力、未上报、空清单和离线状态相互独立", () => {
+  const caps = { toolNames: [{ name: "mcp__demo__read" }], environment: ["display-layout"] };
+  const device = { deviceId: "test", name: "书房", online: true };
+  const view = buildDeviceBlock({ devices: [{ ...device, caps, runtime: { product: "desktop", version: "1.4.0" } }] });
+  assert.ok(view.includes("桌宠版 1.4.0") && view.includes("显示器布局") && view.includes("mcp__demo__read"));
+  assert.ok(buildDeviceBlock({ devices: [device] }).includes("能力尚未上报"));
+  assert.ok(buildDeviceBlock({ devices: [{ ...device, caps: { toolNames: [] } }] }).includes("已上报工具 0 个"));
+  assert.ok(!buildDeviceBlock({ devices: [{ ...device, caps, online: false }] }).includes("mcp__demo__read"));
+});
+
 console.log(`\n${fail === 0 ? '✅ 全部通过' : '❌ 有失败'}（共 ${pass + fail} 项检查）`);
 process.exit(fail === 0 ? 0 : 1);

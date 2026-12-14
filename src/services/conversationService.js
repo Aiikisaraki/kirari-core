@@ -382,8 +382,9 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
     // 「点名某个叶子」这件事对模型可见可用。单机安装不注入，不污染提示词。
     try {
       const toolRouting = require('./toolRouting');
-      const devices = toolRouting.listDevices();
-      const fromLeaf = sourceDeviceId ? String(sourceDeviceId) : '';
+      const ownerView = scene?.isOwner === true && !scene.isGroup && !["group", "channel"].includes(String(scene.chatType).toLowerCase());
+      const devices = ownerView ? toolRouting.listDevices() : [];
+      const fromLeaf = ownerView && sourceDeviceId ? String(sourceDeviceId) : '';
       const selfDeviceName = fromLeaf
         ? (devices.find((d) => d.deviceId === fromLeaf) || {}).name || ''
         : '';

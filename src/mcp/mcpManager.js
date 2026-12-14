@@ -13,7 +13,7 @@
 // 这样模型下一轮对话就能看到新工具，不需要重启进程。
 const fs = require('fs');
 const path = require('path');
-const { writeJsonMerged } = require('../settings/localSettings');
+const { readJson, writeJsonMerged } = require('../settings/localSettings');
 const { McpManager } = require('./mcpClient');
 const { setLocalTools, getLocalToolNames } = require('../tools');
 const { runSkillTool } = require('../skills/skillTools');
@@ -117,13 +117,7 @@ function migrateLegacyMcp() {
 
 function readSkills() {
     // skills.json 可能不存在（新装/纯 SKILL.md 用户）：当作空清单，不是错误。
-    let raw = null;
-    try {
-        if (fs.existsSync(SKILLS_FILE)) raw = JSON.parse(fs.readFileSync(SKILLS_FILE, 'utf-8'));
-    } catch (e) {
-        console.warn('[mcp] skills.json 解析失败，按空清单处理:', e instanceof Error ? e.message : String(e));
-        raw = null;
-    }
+    const raw = readJson(SKILLS_FILE);
     const skills = raw && Array.isArray(raw.skills) ? raw.skills : [];
     return skills.filter((s) => s && typeof s.id === 'string' && s.id.trim() && typeof s.name === 'string');
 }
@@ -134,17 +128,26 @@ function writeSkills(skills) {
 
 const manager = new McpManager();
 let refreshTimer = null;
+let revision = 0;
+let toolsChanged;
+const waiting = [];
+
+function onToolsChanged(listener) {
+    toolsChanged = listener;
+}
 
 /**
  * 重建 MCP 连接 + 汇总「MCP 工具 + 技能工具」→ 注册进内核。
  * 防抖：设置页连续保存时不反复重连。
  */
 async function refreshTools({ immediate = false } = {}) {
+    const current = ++revision;
     if (refreshTimer) clearTimeout(refreshTimer);
     const run = async () => {
         const mcpServers = readMcpServers();
         manager.applyConfig(mcpServers);
         const mcpTools = await manager.collectTools();
+        if (current !== revision) return;
 
         // 技能工具：prompt 型不进工具表（走 system 指令），只有 tools 型才注册
         const skills = readSkills();
@@ -167,13 +170,27 @@ async function refreshTools({ immediate = false } = {}) {
         setLocalTools([...mcpTools, ...skillTools]);
         const capabilities = require('../capabilities/registry');
         const total = capabilities.registerGlobal([...mcpTools, ...skillTools]);
+        toolsChanged?.();
         console.log(`[mcp] 已注册本地工具 ${total} 个（MCP ${mcpTools.length} + 技能 ${skillTools.length}）`);
         return { total, mcp: mcpTools.length, skill: skillTools.length };
     };
-    if (immediate) return run();
-    return new Promise((resolve) => {
-        refreshTimer = setTimeout(() => resolve(run()), 300);
-    });
+    const result = new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    async function flush() {
+        refreshTimer = null;
+        try {
+            const summary = await run();
+            if (current === revision) {
+                for (const pending of waiting.splice(0)) pending.resolve(summary);
+            }
+        } catch (error) {
+            if (current === revision) {
+                for (const pending of waiting.splice(0)) pending.reject(error);
+            }
+        }
+    }
+    if (immediate) void flush();
+    else refreshTimer = setTimeout(flush, 300);
+    return result;
 }
 
 /** 启动时调用一次（失败不影响服务起来）。 */
@@ -201,6 +218,7 @@ async function probeServer(cfg) {
 }
 
 module.exports = {
+    onToolsChanged,
     readMcpServers,
     writeMcpServers,
     migrateLegacyMcp,
