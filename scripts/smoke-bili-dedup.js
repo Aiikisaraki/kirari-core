@@ -31,12 +31,12 @@ function check(name, cond, detail) {
 
 const ROOT = path.resolve(__dirname, '..');
 
-section('静态检查：biolock 必须把 seenBvids 传给 discover');
+section('静态检查：biolock 必须把 seenBvids 传给 discover，并让插件生成分享提示');
 const biolockSrc = fs.readFileSync(path.join(ROOT, 'src/services/biliBiolock.js'), 'utf8');
-check('调 discover 时带 seenBvids', /discover\(\{[^}]*seenBvids/.test(biolockSrc));
+check('调 discover 时带 seenBvids', /dispatch\(\{[^}]*action:\s*'discover'[^}]*seenBvids/s.test(biolockSrc));
 check('从 biliDigest 读已看过列表', biolockSrc.indexOf('readSeenBvids') >= 0);
-check('分享提示里含「已经跟他说过」', biolockSrc.indexOf('已经**跟他说过**') >= 0 || biolockSrc.indexOf('已经') >= 0 && biolockSrc.indexOf('说过') >= 0);
-check('分享提示里含「不要重复」', biolockSrc.indexOf('不要重复') >= 0);
+check('分享提示由插件生成', biolockSrc.indexOf('buildSharePrompt') >= 0);
+check('传入最近分享去重素材', biolockSrc.indexOf('recentlyShared') >= 0);
 
 (async () => {
   const dbStorage = require(path.join(ROOT, 'src/db/dbStorage'));

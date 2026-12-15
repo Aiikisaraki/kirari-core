@@ -67,6 +67,7 @@ function createServer() {
     // 头像上传是 base64（5MB 图片≈6.7MB 文本），只对这条路径放宽体积限制；
     // 它必须排在全局 express.json 之前，否则 100kb 的默认限制会先把请求挡掉。
     app.use("/api/avatar/user", express.json({ limit: "8mb" }));
+    app.use("/api/extensions/resources", express.json({ limit: "2mb" }));
     app.use(express.json());
     // CORS：放业务路由之前，处理跨域预检与响应头（独立网页前端 / 分离部署需要）。
     app.use(corsMiddleware);
@@ -168,12 +169,21 @@ function createServer() {
             // uid 不能证明本地会话身份；只有 localSession 真源 + ownerIdentity 双重确认后才读私聊历史。
             const localSessionId = String(localSession.currentSessionIdSync?.() || "").trim();
             const ownerLocal = !!localSessionId && ownerIdentity.isOwnerLocalSession(localSessionId);
+            const { environment } = require("./environment");
+            const { decideOutreach } = require("./services/presence/presencePolicy");
+            // 主动搭话固定走 pushToOwnerPrivate（主人专属私聊通道），目标身份就是主人私聊；
+            // ownerLocal 只决定能否读取本机桌面私聊历史，不改变投递对象。
+            const audience = { isOwner: true, isGroup: false };
+            const initialVerdict = decideOutreach({
+                event: { source: "presence", kind: "presence-runner", privacy: "owner-private" },
+                audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()), deviceQuiet: environment.quiet,
+            });
+            if (!initialVerdict.allowed) return false;
             const parentSessionId = ownerLocal ? localSessionId : undefined;
             const scene = { kind: ownerLocal ? "local" : "background", isOwner: ownerLocal };
             const recentTurns = await loadOwnerLocalTurns({
                 sessionId: localSessionId, localSessionId, scene: { ...scene, trustedLocal: ownerLocal, chatType: "local" }, ownerLocalSession: ownerLocal, limit: 6,
             }, (id, limit) => sessionManager.getSessionMessages(id, limit));
-            const { environment } = require("./environment");
             const care = new (require("./care").Care)(kirariHomeDir);
             const loadHistory = (limit) => ownerLocal ? sessionManager.getSessionMessages(localSessionId, limit) : Promise.resolve([]);
             const history = await loadHistory(500);
@@ -181,19 +191,38 @@ function createServer() {
                 ? await require("./services/memory").ownerProfile()
                 : [];
             const decision = care.decide(history, Date.now(), ownerProfile);
-            if (decision.blocked) return false;
             const signal = environment.ownerSignal(history.map(row => ({ role: row.role, at: row.timestamp, content: row.content })));
-            if (signal === "quiet") return false;
+            const careBlocked = decision.blocked ? (decision.state.reason || true) : false;
+            const preMoodVerdict = decideOutreach({
+                event: { source: "presence", kind: "presence-runner", privacy: "owner-private" },
+                audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
+                deviceQuiet: environment.quiet,
+                ownerQuiet: signal === "quiet",
+                careBlocked,
+            });
+            if (!preMoodVerdict.allowed) return false;
             const analysis = require("./ai/analysisModel").analysisModel(decision.state.analysisModel, uid) || ctx;
             const mood = decision.state.gentle && decision.state.semanticMood
                 ? decision.cachedMood || await require("./ai/memoryJudge").judgeMood(analysis, history) : "";
-            if (mood === "quiet") return false;
+            const hintContext = {
+                audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
+                deviceQuiet: environment.quiet,
+                ownerQuiet: signal === "quiet",
+                moodQuiet: mood === "quiet",
+                careBlocked,
+            };
+            const verdict = decideOutreach({
+                event: { source: "presence", kind: "presence-runner", privacy: "owner-private" },
+                ...hintContext,
+            });
+            if (!verdict.allowed) return false;
             const tone = decision.state.gentle && (mood === "gentle" || (mood !== "resolved" && signal === "gentle")) ? "\n主人近期可能有压力。尊重原话，语气轻一些，不追问、不诊断，允许保持安静。" : "";
             const inferred = tone ? "" : await decision.infer(
                 evidence => require("./ai/memoryJudge").judgeFollowUp(analysis, evidence),
                 require("./services/memory").isSensitive,
             );
-            const extensionHint = !inferred && decision.state.events && !decision.prompt && !tone && ownerLocal ? environment.hint(recentTurns) : undefined;
+            const extensionHint = !inferred && decision.state.events && !decision.prompt && !tone && ownerLocal
+                ? environment.hint(recentTurns, Date.now(), hintContext) : undefined;
             const occurredAt = Date.now();
             const conversationContext = buildConversationContext({
                 sessionId: "presence:" + String(uid),
@@ -239,6 +268,16 @@ function createServer() {
             }
             const fresh = await loadHistory(6);
             if (ownerLocal && localSession.currentSessionIdSync() !== localSessionId) return false;
+            const freshSignal = environment.ownerSignal(fresh.map(row => ({ role: row.role, at: row.timestamp, content: row.content })));
+            const finalVerdict = decideOutreach({
+                event: { source: "presence", kind: "presence-delivery", privacy: "owner-private" },
+                audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
+                deviceQuiet: environment.quiet,
+                ownerQuiet: freshSignal === "quiet",
+                moodQuiet: mood === "quiet",
+                careBlocked: decision.blocked ? (decision.state.reason || true) : false,
+            });
+            if (!finalVerdict.allowed) return false;
             return await decision.deliver(fresh, () => botManager.pushToOwnerPrivate(ownerKey, speech, { waitForAdapter: true }));
         } catch (e) {
             console.warn("[presence] 主动搭话生成失败:", e?.message || e);
@@ -249,7 +288,8 @@ function createServer() {
             }
         }
     });
-    presenceSchedule.setFocusProvider(() => false); // 专注模式第二版接控制台设置
+presenceSchedule.setFocusProvider(() => false); // 专注模式第二版接控制台设置
+presenceSchedule.setQuietProvider(() => require("./environment").environment.quiet);
 
     // 先停用旧账户的自动任务，再补齐唯一主人的任务。
     const { OWNER_UID, retireLegacyAutomaticJobs } = require("./services/ownerAutomaticJobs");

@@ -1,13 +1,11 @@
 // src/capabilities/builtin/bili_explore.js
-// 内置能力：bili_explore —— 让 Kirari 自己逛 B 站，见闻写进统一记忆。
+// 插件调用入口：bili_explore（Core 兼容层）。
 //
-// 用户铁律（2026-11-24）：
-//   1. B 站是公开环境，默认互动对象都可能是恶意第三人。
-//      B 站公开输出（评论/动态）只谈当前相关话题、只表达看法态度，不引用记忆、不泄露看过什么。
-//   2. 主人私聊可看 BV号/链接/视频名；客人/群聊直接拒绝。
-//   3. 互动（评论/动态/私信/点赞/投币/收藏）全有显式开关，命令与设置界面双向同步，
-//      改开关必须二次确认（confirm=true），私信默认永久关且永不主动发起。
-//   4. 见闻写进统一 self:: 池（她的经历），不另建记忆系统；标题不进记忆也不进模型上下文。
+// B 站专属业务（动作路由、参数校验、互动开关校验、见闻清洗与记忆素材格式、
+// 分享提示词）已迁移到扩展包 kirari-ext-bili。宿主只保留：
+//   · 能力声明（给模型看的兼容入口）；
+//   · 主人私聊/群聊权限与功能总开关（宿主配置）；
+//   · 宿主内置记忆、闲时活动与主动分享通道的通用接线。
 const { defineCapability } = require('kirari-agent');
 const memory = require('../../services/memory');
 const extensionHostModule = require('../../extensions/host');
@@ -18,10 +16,6 @@ const activityStore = require('../../services/activityStore');
 const SERVICE_ID = 'bili.explore';
 const CHANNELS = { enabled: '总开关', autoBrowse: '自主闲逛', comment: '评论', dynamic: '动态', dm: '私信', like: '点赞', coin: '投币', favorite: '收藏' };
 
-function fullMeta(v) {
-  const bvid = String(v?.bvid || '');
-  return { bvid, url: bvid ? 'https://www.bilibili.com/video/' + bvid : '', title: String(v?.title || ''), category: String(v?.category || v?.tname || '') };
-}
 function ctxOf(ctx = {}) {
   return { sessionId: ctx.sessionId, uid: ctx.uid, role: ctx.role || null, counterpartId: ctx.counterpartId || null,
     isGroup: typeof ctx.isGroup === 'boolean' ? ctx.isGroup : null, platform: ctx.platform || null };
@@ -30,7 +24,7 @@ function ctxOf(ctx = {}) {
 const capability = defineCapability({
   id: 'bili_explore', name: 'bili_explore', kind: 'tool', scope: 'builtin',
   description:
-    '让她自己去 B 站逛逛（只读）+ 管理互动开关。' +
+    'B站探索由 bili.explore 插件提供，入口已注册不代表插件已绑定。让她自己去 B 站逛逛（只读）+ 管理互动开关。' +
     '只读：popular 热门、search 搜索、opus 专栏文章、liveInfo/liveList 直播、musicSearch 音乐、' +
     'subtitles 字幕、comments 评论、explore 搜片并写记忆、loginStatus/qrGenerate/qrPoll 扫码登录。' +
     'debrief 六路看懂一条视频（封面/简介/字幕/弹幕热区/热评），round 跑一轮完整浏览（选片→粗看→深读，返回带来源素材）；' +
@@ -87,69 +81,7 @@ async function dispatch(args, ctx) {
   const c = ctxOf(ctx);
   if (c.role !== 'owner' || c.isGroup === true) return { ok: false, error: '只有主人能在私聊里让我去 B 站' };
 
-  let host = extensionHostModule.getExtensionHost();
-  for (let i = 0; i < 10 && (!host || !host.has(SERVICE_ID)); i++) {
-    await new Promise((r) => setTimeout(r, 300)); host = extensionHostModule.getExtensionHost();
-  }
-  if (!host || !host.has(SERVICE_ID)) return { ok: false, error: 'B站扩展包未安装或未加载' };
-  const svc = host.getService(SERVICE_ID);
-
-  // 只读接口（主人私聊给完整元数据）
-  if (action === 'popular') return { ok: true, audience: 'owner', videos: ((await svc.popular({ count: Number(a.count) || 5 })) || []).map((v) => fullMeta(v)) };
-  if (action === 'search') return { ok: true, audience: 'owner', videos: ((await svc.search({ keyword: String(a.keyword || ''), page: 1 })) || []).map((v) => fullMeta(v)) };
-  if (action === 'musicSearch') return { ok: true, audience: 'owner', videos: ((await svc.musicSearch({ keyword: String(a.keyword || ''), page: 1 })) || []).map((v) => fullMeta(v)) };
-  if (action === 'opus') return { ok: true, audience: 'owner', article: await svc.opus(String(a.opusId || '')) };
-  if (action === 'liveInfo') return { ok: true, audience: 'owner', info: await svc.liveInfo({ roomId: Number(a.roomId) || 0 }) };
-  if (action === 'liveList') return { ok: true, audience: 'owner', list: await svc.liveList({ count: Number(a.count) || 10 }) };
-  if (action === 'subtitles') return { ok: true, list: await svc.subtitles({ bvid: String(a.bvid || '') }) };
-  if (action === 'comments') return { ok: true, list: await svc.comments({ bvid: String(a.bvid || ''), count: 20 }) };
-  if (action === 'loginStatus') return { ok: true, ...(await svc.loginStatus()) };
-  if (action === 'qrGenerate') return { ok: true, ...(await svc.qrGenerate()) };
-  if (action === 'qrPoll') return { ok: true, ...(await svc.qrPoll()) };
-  if (action === 'logout') return { ok: true, ...(await svc.logout()) };
-
-  // 自主发现：用她登录号的推荐流找有趣内容，产出安全见闻
-  if (action === 'discover') {
-    // 自主闲逛总闸：autoBrowse 关时，只能由主人当场叫她去（在对话里明确要求），
-    // 这里限定：只有 fromSchedule=true（内部调度）才被 autoBrowse 拦；用户主动叫她去不受限。
-    if (a.fromSchedule === true && !bs.autoBrowse) return { ok: false, disabled: true, error: '自主闲逛已关闭（autoBrowse=false）' };
-    // 标记闲时活动：她此刻正在刷B站（低优先级、可被打断）
-    activityStore.start('刷B站', c.uid || 1);
-    let knownPersons = [];
-    try {
-      const people = await dbStorage.listPeople ? await dbStorage.listPeople() : [];
-      knownPersons = (people || []).filter((p) => p && ['owner','family','friend'].includes(p.role))
-        .flatMap((p) => [p.displayName, p.alias, p.personKey].filter(Boolean).map((x) => String(x))).filter((x) => x.length >= 2);
-    } catch {}
-    const result = await svc.discover({ seenBvids: a.seenBvids || [], count: Number(a.count) || 3, knownPersons });
-    const written = [];
-    for (const ob of (result.observations || [])) {
-      // ⚠️ 第三个参数 publicContent=true：这段文本来自**公开作品**（标题/简介），
-      // 不是私聊里提到的熟人。默认模式的激进正则会把「长达数小时！」「@某某」
-      // 这类正常标题判死 —— 见闻全被拦掉，她就永远「什么都不记得」。
-      const check = await svc.isSafeBiliMemory({ text: ob.text || '', knownPersons, publicContent: true });
-      if (!check.safe) continue;
-      // importance 4：见闻是「她自己的经历」，比普通事件更该被想起来。
-      // 正文带 BV 号 —— 主人问「哪个视频」时她得能报得出来。
-      const content = '[B站见闻·她自己的经历] ' + ob.text + (ob.bvid ? '（' + ob.bvid + '）' : '');
-      const r = await memory.remember({ content, scope: 'self',
-        source: 'observed', kind: 'event', visibility: 'private', importance: 4 }, ctx);
-      if (r && r.ok) written.push({ id: r.id, text: ob.text, bvid: ob.bvid });
-    }
-    return { ok: true, audience: 'owner', personalized: result.personalized, totalCandidates: result.totalCandidates,
-      videos: (result.videos || []).map((v) => ({ ...fullMeta(v), score: v.score })), written,
-      note: '她自己从' + (result.personalized ? '你账号的推荐流' : '公开热门') + '里挑的；公开输出只谈当前话题' };
-  }
-
-  // 闲时活动查询/中断
-  if (action === 'activity') {
-    if (a.stop === true) { activityStore.clear(c.uid || 1); return { ok: true, activity: null, message: '闲逛已停下' }; }
-    const cur = activityStore.get(c.uid || 1);
-    return { ok: true, activity: cur, description: activityStore.describe(c.uid || 1) };
-  }
-
-  // 开关查询与设置（二次确认）
-  if (action === 'settings') return { ok: true, ...biliSettings.read() };
+  if (action === 'settings') return { ok: true, ...bs };
   if (action === 'setInteraction') {
     const channel = String(a.channel || '');
     if (!CHANNELS[channel]) return { ok: false, error: '未知开关: ' + channel };
@@ -158,74 +90,56 @@ async function dispatch(args, ctx) {
     const next = biliSettings.setOne(channel, !!a.enabled);
     return { ok: true, settings: next, message: 'B站' + CHANNELS[channel] + '已' + (a.enabled ? '开启' : '关闭') + '，设置界面已同步' };
   }
-
-  // 写互动：必须先检查开关；评论还要话题相关 + 禁私信引流
-  if (action === 'debrief') return { ok: true, ...(await svc.debrief({ bvid: String(a.bvid||''), noFrames: a.noFrames !== false, comments: Number(a.comments)||8 })) };
-  if (action === 'round') {
-    activityStore.start('刷B站', c.uid || 1);
-    const r = await svc.round({ maxVideos: Number(a.maxVideos)||5, deepCount: Number(a.deepCount)||2, keywords: a.keywords||[], avoidWords: a.avoidWords||[] });
-    return { ok: true, ...r };
-  }
-  if (action === 'receipts') return { ok: true, ...(await svc.receipts({ count: Number(a.count)||10 })) };
-
-  // ── 心情/分享欲（affect）：记录经历、查状态，B站公开输出原则同前 ──
-  if (action === 'affect') {
-    const r = await svc.affect(a.experiences ? { experiences: a.experiences } : {});
-    return { ok: true, ...r };
-  }
-  // ── 两本日记：事件落库 / 素材 prompt / 提交 / 查看 ──
-  if (action === 'diaryAddEvent') { const ev = { type: String(a.type||'note'), bvid: String(a.bvid||''), topic: String(a.topic||''), text: String(a.text||''), visibility: String(a.visibility||'private') }; await svc.diaryAddEvent(ev); return { ok: true, sent: ev }; }
-  if (action === 'diaryBuildPrompt') { const r = await svc.diaryBuildPrompt({ date: String(a.date||''), visibility: String(a.visibility||'public') }); return { ok: true, ...r }; }
-  if (action === 'diaryCommit') { await svc.diaryCommit({ date: String(a.date||''), publicText: String(a.publicText||''), privateText: String(a.privateText||'') }); return { ok: true }; }
-  if (action === 'diaryShow') { const r = await svc.diaryShow({ which: String(a.which||'public'), days: Number(a.days) || 1 }); return { ok: true, text: r }; }
-  // ── 有来源记忆（notes）──
-  if (action === 'notesAdd') return { ok: true, ...(await svc.notesAdd({ bvid: String(a.bvid||''), title: String(a.title||''), excerpt: String(a.excerpt||''), takeaway: String(a.takeaway||'') })) };
-  if (action === 'notesRecall') return { ok: true, ...(await svc.notesRecall({ keywords: a.keywords || [] })) };
-  if (action === 'notesStats') return { ok: true, ...(await svc.notesStats({})) };
-  // ── 真看画面 ──
-  if (action === 'watch') return { ok: true, ...(await svc.watch({ bvid: String(a.bvid||'') })) };
-  // ── 生物钟状态 ──
-  if (action === 'biolock') return { ok: true, ...(await svc.biolock({})) };
-
-  if (action === 'reviewList') return { ok: true, pending: await svc.listPending() };
-  if (action === 'reviewDecide') { const a2 = a; return { ok: true, ...(await svc.decide({ id: String(a2.reviewId||a2.id||''), approve: !!a2.approve })) }; }
-
-  const writeMap = { like: 'like', coin: 'coin', favorite: 'favorite', comment: 'comment',
-    opusLike: 'like', opusCoin: 'coin', opusFavorite: 'favorite' };
-  if (writeMap[action]) {
-    const gate = writeMap[action];
-    if (!biliSettings.read()[gate]) return { ok: false, error: 'B站' + CHANNELS[gate] + '未开启，请先在设置或命令里开启（需二次确认）' };
-    if (action === 'comment') {
-      const rel = await svc.isRelevantComment({ comment: String(a.text || ''), topic: '' });
-      if (!rel.relevant) return { ok: false, error: '评论必须围绕当前视频话题、只表达看法态度，且不能引流或私信' };
-    }
-    if (action.startsWith('opus')) return { ok: true, ...(await svc[action]({ opusId: String(a.opusId || '') })) };
-    return { ok: true, ...(await svc[action]({ bvid: String(a.bvid || ''), text: String(a.text || ''), num: Number(a.num) || 1 })) };
+  if (action === 'activity') {
+    if (a.stop === true) { activityStore.clear(c.uid || 1); return { ok: true, activity: null, message: '闲逛已停下' }; }
+    const cur = activityStore.get(c.uid || 1);
+    return { ok: true, activity: cur, description: activityStore.describe(c.uid || 1) };
   }
 
-  if (action === 'explore') {
-    const keyword = String(a.keyword || '').trim();
-    if (!keyword) return { ok: false, error: 'explore 需要 keyword' };
-    let knownPersons = [];
-    try {
-      const people = await dbStorage.listPeople ? await dbStorage.listPeople() : [];
-      knownPersons = (people || []).filter((p) => p && ['owner','family','friend'].includes(p.role))
-        .flatMap((p) => [p.displayName, p.alias, p.personKey].filter(Boolean).map((x) => String(x))).filter((x) => x.length >= 2);
-    } catch { /* 兜底靠正则 */ }
-    const result = await svc.explore({ keyword, takeaway: String(a.takeaway || '').slice(0, 120), knownPersons });
+  let host = extensionHostModule.getExtensionHost();
+  for (let i = 0; i < 10 && (!host || !host.has(SERVICE_ID)); i++) {
+    await new Promise((r) => setTimeout(r, 300)); host = extensionHostModule.getExtensionHost();
+  }
+  if (!host || !host.has(SERVICE_ID)) return { ok: false, error: 'B站扩展包未安装或未加载' };
+  const svc = host.getService(SERVICE_ID);
+  if (!svc || typeof svc.execute !== 'function') return { ok: false, error: 'B站扩展包版本过旧，请更新扩展' };
+
+  // 宿主只提供通用材料（联系人名单），B站动作与安全清洗全部由插件处理。
+  let knownPersons = [];
+  try {
+    const people = await dbStorage.listPeople ? await dbStorage.listPeople() : [];
+    knownPersons = (people || []).filter((p) => p && ['owner', 'family', 'friend'].includes(p.role))
+      .flatMap((p) => [p.displayName, p.alias, p.personKey].filter(Boolean).map((x) => String(x))).filter((x) => x.length >= 2);
+  } catch {}
+  const browsing = action === 'discover' || action === 'round';
+  if (browsing) activityStore.start('刷B站', c.uid || 1);
+  const result = await svc.execute({ action, input: a, settings: bs, knownPersons, uid: c.uid || 1 });
+  if (!result || typeof result !== 'object') return { ok: false, error: 'B站扩展返回无效结果' };
+  const rest = { ...result };
+  const plans = result.remember;
+  delete rest.remember;
+  delete rest.activity;
+  if (Array.isArray(plans)) {
     const written = [];
-    for (const ob of (result.observations || [])) {
-      const check = await svc.isSafeBiliMemory({ text: ob.text || '', knownPersons, publicContent: true });
-      if (!check.safe) continue;
-      const content = '[B站探索·关键词「' + keyword + '」] ' + ob.text + (ob.bvid ? '（' + ob.bvid + '）' : '');
-      const r = await memory.remember({ content, scope: 'self', source: 'observed', kind: 'event', visibility: 'private', importance: 4 }, ctx);
-      if (r && r.ok) written.push({ id: r.id, text: ob.text, bvid: ob.bvid });
+    for (const plan of plans.slice(0, 50)) {
+      if (!plan || typeof plan.content !== 'string' || !plan.content.trim() || plan.content.length > 4000) continue;
+      const r = await memory.remember({
+        content: plan.content,
+        scope: 'self',
+        source: 'observed',
+        kind: ['fact', 'preference', 'event', 'rule'].includes(plan.kind) ? plan.kind : 'event',
+        visibility: ['public', 'private', 'secret'].includes(plan.visibility) ? plan.visibility : 'private',
+        importance: Math.max(1, Math.min(5, Number(plan.importance) || 3)),
+      }, ctx);
+      if (r && r.ok) written.push({ id: r.id, text: plan.meta && plan.meta.text, bvid: plan.meta && plan.meta.bvid });
     }
-    return { ok: true, audience: 'owner', keyword, videos: (result.videos || []).map((v) => fullMeta(v)), written,
-      note: '见闻已写入统一记忆；B站公开输出只谈当前话题' };
+    if (action === 'discover' || action === 'explore') rest.written = written;
   }
-
-  return { ok: false, error: '未知 action: ' + action };
+  return rest;
 }
 
-module.exports = { capability, dispatch };
+function serviceProvider() {
+  return extensionHostModule.getExtensionHost()?.get(SERVICE_ID)?.packId;
+}
+
+module.exports = { capability, dispatch, serviceProvider };

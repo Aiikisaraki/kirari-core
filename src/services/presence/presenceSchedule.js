@@ -14,6 +14,7 @@ const dbStorage = require('../../db/dbStorage');
 const engine = require('./presenceEngine');
 // 主动联系的「时机」层：补话 / 久未联系（2026-11-25，参考 HaireXe-dsh-bili-whale）
 const proactive = require('./proactive');
+const { OWNER_PRIVATE } = require('./presencePolicy');
 const { loadOrInitPresenceState, savePresenceState, localDateKey } = require('./stateStore');
 
 const PRESENCE_JOB_ID = (uid) => 'presence:tick:' + uid;
@@ -21,6 +22,7 @@ const FALLBACK_SCAN_MS = 60 * 60000;
 
 let runner = null; // async ({ prompt, uid }) => true=真的发出去了
 let focusProvider = null; // () => boolean（按 uid）
+let quietProvider = null; // () => boolean（设备专注/锁屏/休眠）
 
 function setPresenceRunner(r) {
   runner = r;
@@ -28,10 +30,19 @@ function setPresenceRunner(r) {
 function setFocusProvider(p) {
   focusProvider = p;
 }
+function setQuietProvider(p) {
+  quietProvider = p;
+}
 
 function presenceConfig(uid) {
   const focus = typeof focusProvider === 'function' ? !!focusProvider(uid) : false;
   return { ...engine.DEFAULT_PRESENCE_CONFIG, focus };
+}
+
+/** 统一策略所需的当前静默/专注状态（runner 与调度共用）。 */
+function presenceDecisionContext(uid, now = Date.now()) {
+  const cfg = presenceConfig(uid);
+  return { enabled: cfg.enabled !== false, focus: cfg.focus === true, inQuietHours: engine.inQuietHours(cfg, now) };
 }
 
 /** 读该 uid 的今日简报当素材（纯读，不触发生成）。 */
@@ -52,7 +63,10 @@ async function tickPresence(uid, now = Date.now()) {
   const state = loadOrInitPresenceState(now, uid);
   const cfg = presenceConfig(uid);
   const materials = await briefMaterials(uid);
-  const plan = engine.planOutreach({ state, cfg, now, materials });
+  const plan = engine.planOutreach({
+    state, cfg, now, materials, audience: OWNER_PRIVATE,
+    deviceQuiet: typeof quietProvider === 'function' ? !!quietProvider(uid) : false,
+  });
 
   if (!plan.fire) {
     savePresenceState(plan.state, uid);
@@ -135,6 +149,8 @@ async function tickProactive(uid, now = Date.now(), opts = {}) {
     today: today,
     inQuietHours: engine.inQuietHours(cfg, now),
     focus: cfg.focus,
+    audience: OWNER_PRIVATE,
+    deviceQuiet: typeof quietProvider === 'function' ? !!quietProvider(uid) : false,
     now: now,
     chance: opts.chance === undefined ? 0.35 : opts.chance,
   });
@@ -144,7 +160,10 @@ async function tickProactive(uid, now = Date.now(), opts = {}) {
 
   // 用和 presence tick 同一套素材/目标机制，只把「授权段」换成关系时机的措辞。
   const materials = await briefMaterials(uid);
-  const plan = engine.planOutreach({ state: state, cfg: cfg, now: now, materials: materials });
+  const plan = engine.planOutreach({
+    state: state, cfg: cfg, now: now, materials: materials, audience: OWNER_PRIVATE,
+    deviceQuiet: typeof quietProvider === 'function' ? !!quietProvider(uid) : false,
+  });
   const basePrompt = engine.buildOutreachPrompt({
     goal: plan.goal, goals: plan.goals, state: plan.state, now: now, cfg: cfg,
   });
@@ -244,6 +263,8 @@ async function proactiveWithTiming(uid, now = Date.now(), opts = {}) {
     today: today,
     inQuietHours: engine.inQuietHours(cfg, now),
     focus: cfg.focus,
+    audience: OWNER_PRIVATE,
+    deviceQuiet: typeof quietProvider === 'function' ? !!quietProvider(uid) : false,
     now: now,
     chance: opts && opts.chance !== undefined ? opts.chance : 0.35,
   });
@@ -263,6 +284,7 @@ async function proactiveWithTiming(uid, now = Date.now(), opts = {}) {
 }
 
 module.exports = {
-  setPresenceRunner, setFocusProvider, tickPresence, tickProactive, proactiveWithTiming,
+  setPresenceRunner, setFocusProvider, setQuietProvider, presenceDecisionContext,
+  tickPresence, tickProactive, proactiveWithTiming,
   ensureJob, outreachToday, readLedger, writeLedger, PRESENCE_JOB_ID,
 };

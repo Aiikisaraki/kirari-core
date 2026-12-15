@@ -44,6 +44,24 @@ function restorePreset() {
 }
 
 onMounted(load);
+import { resourceAction } from "./resourceApi";
+const templates = ref([]);
+const templateError = ref("");
+async function loadTemplates() {
+    try {
+        templates.value = (await resourceAction({ action: "list" })).rows.filter(r => r.enabled && r.kind === "persona");
+        templateError.value = "";
+    } catch { templateError.value = "人格模板读取失败"; }
+}
+async function fillTemplate(id) {
+    if (personaInput.value && !window.confirm("用此模板替换当前草稿？保存后才会生效。")) return;
+    const previous = personaInput.value;
+    try {
+        const result = await resourceAction({ action: "template", id });
+        if (previous === personaInput.value) personaInput.value = result.text || "";
+    } catch { templateError.value = "模板不可用，请刷新"; }
+}
+onMounted(loadTemplates);
 </script>
 
 <template>
@@ -55,6 +73,11 @@ onMounted(load);
     </p>
 
     <label class="field-label" for="persona">人格描述</label>
+    <div>
+        <button type="button" @click="loadTemplates">刷新导入模板</button>
+        <button v-for="r in templates" :key="r.id" type="button" @click="fillTemplate(r.id)">填入草稿 · {{ r.title }} ({{ r.version }})</button>
+        <span role="status">{{ templateError }}</span>
+    </div>
     <textarea
       id="persona"
       v-model="personaInput"

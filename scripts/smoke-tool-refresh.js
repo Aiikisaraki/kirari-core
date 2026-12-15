@@ -13,7 +13,12 @@ async function test() {
     assert.equal(path.resolve(mcp.skillsFilePath()), path.join(home, "skills", "skills.json"));
     const reports = [];
     mcp.onToolsChanged(() => reports.push([...mcp.getLocalToolNames()]));
-    const skill = { id: 'demo', name: 'demo', enabled: true, tools: [{ name: 'run' }] };
+    const skill = { id: 'demo', name: 'demo', enabled: true, tools: [
+        { name: 'run', exec: { kind: 'echo' } },
+        { name: 'missing' },
+        { name: 'bad', exec: { kind: 'http', url: 'https://' } },
+        { name: 'local', exec: { kind: 'http', url: 'file:///private' } },
+    ] };
     mcp.writeSkills([skill]);
     await Promise.all([mcp.refreshTools(), mcp.refreshTools({ immediate: true })]);
     assert.deepEqual(reports, [['skill__demo__run']]);

@@ -36,6 +36,7 @@ const capability = defineCapability({
 
 async function dispatch(args, ctx = {}) {
     return selfOps.readForTool(args && args.topic, {
+        toolConfig: require("../../tools").inspectToolConfig(ctx),
         sessionId: ctx.sessionId,
         uid: ctx.uid,
         capScope: ctx.capScope,

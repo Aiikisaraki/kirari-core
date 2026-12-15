@@ -38,6 +38,18 @@ async function run() {
     for (const ctx of [{ isOwner: false }, { role: 'owner' }, { isOwner: true, isGroup: true }]) {
         assert.doesNotMatch(await overview(ctx), /本机能力概览/);
     }
+    const plugin = caps.inventory('test').find(t => t.name === 'bili_explore');
+    assert.equal(plugin.source, 'extension');
+    assert.equal(plugin.state, 'unavailable');
+    assert.match(await read('@local'), /bili_explore.*插件服务未绑定/);
+    const config = { isOwner: true, searchProvider: 'tavily', searchEndpoint: 'private-url' };
+    assert.match(await overview(config), /Tavily 缺少密钥/);
+    assert.match(await overview({ isOwner: true, searchProvider: 'searxng' }), /SearXNG 缺少地址/);
+    assert.match(await overview({ isOwner: true }), /UAPI 支持免密钥/);
+    const ready = await overview({ ...config, searchKey: 'private-key', openai: { images: { generate() { throw Error(); } } } });
+    assert.match(ready, /模型支持情况未验证/);
+    assert.doesNotMatch(ready, /private-key|private-url/);
+    assert.doesNotMatch(await overview({ ...config, isGroup: true }), /内置工具配置/);
     const original = routing.listDevices;
     routing.listDevices = () => { throw new Error('private'); };
     assert.match(await overview({ isOwner: true }), /节点状态未知/);

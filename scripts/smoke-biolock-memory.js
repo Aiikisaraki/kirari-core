@@ -35,14 +35,16 @@ const warnMsgs = [];
 const origWarn = console.warn;
 console.warn = (...a) => { warnMsgs.push(a.join(' ')); };
 
-const fakeDiscoverResult = {
-  personalized: true,
-  totalCandidates: 100,
-  videos: [],
-  observations: [
-    { bvid: 'BV1V1ZcY5ESQ', text: '刷到《所罗门群岛第2集》（出行） 作者是OK哥环球探海记', title: '所罗门群岛第2集' },
-    { bvid: 'BV1GyZYYNErW', text: '刷到《我的世界克苏鲁全集》（单机游戏）', title: '我的世界克苏鲁全集' },
-  ],
+const fakeRemembers = [
+  { content: '[B站见闻·她自己的经历] 刷到《所罗门群岛第2集》（出行） 作者是OK哥环球探海记（BV1V1ZcY5ESQ）', scope: 'self', source: 'observed', kind: 'event', visibility: 'private', importance: 4, meta: { bvid: 'BV1V1ZcY5ESQ', text: '刷到《所罗门群岛第2集》' } },
+  { content: '[B站见闻·她自己的经历] 刷到《我的世界克苏鲁全集》（单机游戏）（BV1GyZYYNErW）', scope: 'self', source: 'observed', kind: 'event', visibility: 'private', importance: 4, meta: { bvid: 'BV1GyZYYNErW', text: '刷到《我的世界克苏鲁全集》' } },
+];
+const fakeService = {
+  execute: async ({ action }) => action !== 'discover' ? { ok: false, error: 'unexpected' } : {
+    ok: true, audience: 'owner', personalized: true, totalCandidates: 100, videos: [],
+    remember: fakeRemembers, shareTitles: ['所罗门群岛第2集', '我的世界克苏鲁全集'],
+  },
+  buildSharePrompt: async () => ({ prompt: 'smoke: 分享提示' }),
 };
 
 // 注入 require 缓存（把 host / memory / presenceSchedule 桩掉）
@@ -54,7 +56,7 @@ function stub(modPath, exportsObj) {
 stub(path.join(ROOT, 'src/extensions/host'), {
   getExtensionHost: () => ({
     has: () => true,
-    getService: () => ({ discover: async () => fakeDiscoverResult }),
+    getService: () => fakeService,
   }),
 });
 
@@ -88,7 +90,7 @@ stub(path.join(ROOT, 'src/services/presence/presenceSchedule'), {
 
   section('写记忆是否真的发生');
   check('memory.remember 被调用', remembered.length > 0, remembered.length + ' 条');
-  check('每条见闻都写了', remembered.length === fakeDiscoverResult.observations.length, remembered.length + '/' + fakeDiscoverResult.observations.length);
+  check('每条见闻都写了', remembered.length === fakeRemembers.length, remembered.length + '/' + fakeRemembers.length);
   if (remembered.length) {
     const ctx = remembered[0].ctx;
     check('ctx.uid 是有效数字（不是 undefined —— 就是这次事故现场）', typeof ctx.uid === 'number' && Number.isFinite(ctx.uid), String(ctx.uid));

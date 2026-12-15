@@ -19,6 +19,8 @@ const { buildSceneContext } = require('./reply/sceneContext');
 const { buildCharter } = require('./reply/charter');
 const { buildWorkspaceBlock } = require('./reply/workspaceBlock');
 const memory = require('./memory');
+const resourceLibrary = require('../extensions/resourceLibrary');
+const { paths: HOME_PATHS } = require('../dataDir');
 const social = require('./social');
 const selfOps = require('./selfOps');
 const locationSvc = require('./locationService');
@@ -451,7 +453,14 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
         displayName: scene && scene.senderName ? String(scene.senderName) : null,
         platform: scene && scene.platform ? String(scene.platform) : null,
       };
-      const mem = await memory.buildMemoryBlock(memCtx, text || '');
+      let importedMaterials = [];
+      try {
+        // 已启用的导入记忆素材（按类别区分隐私；不写入 memories 表）。
+        importedMaterials = resourceLibrary.importedMemories(HOME_PATHS.home);
+      } catch {
+        importedMaterials = [];
+      }
+      const mem = await memory.buildMemoryBlock(memCtx, text || '', { materials: importedMaterials });
       memoryBlock = mem.block || '';
       if (memoryBlock) systemPrompt += memoryBlock;
     } catch (e) {
@@ -717,24 +726,24 @@ async function getReply({ aiContext, content = '', images = [], sessionId, clien
         `tool_calls_count=${msg.tool_calls?.length || 0} ` +
         `tool_names=${(msg.tool_calls || []).map((t) => t.function?.name).join(',') || '(none)'}`,
       );
-
-        // ── 截断与「思考吃光预算」的现场记录（2026-11-26）──────────────
-        // 实测：复杂问题上 reasoning 会吃 2500~5700 token。旧配置 max_tokens=1500
-        // 导致正文输出 0 字、finish_reason=length，然后静默走兜底模板话 ——
-        // 用户看到的就是「她想了半天却没说话，感觉有点蠢」。
-        // 这里显式记下来，出问题能一眼定位，而不是靠猜。
-        try {
-          const _fin = completion.choices && completion.choices[0] && completion.choices[0].finish_reason;
-          const _msg = (completion.choices && completion.choices[0] && completion.choices[0].message) || {};
-          const _content = _msg.content || '';
-          const _reasoning = completion._reasoningContent || '';
-          if (thinkingMode.starvedByReasoning(_content, _reasoning)) {
-            console.warn('[aiReply] ⚠️ 正文为空但思考 ' + _reasoning.length + ' 字 —— 预算被思考吃光了' +
-              '（max_tokens=' + tokensForThisCall + '）。这轮只能用兜底话术，下一轮请提高预算或降低思考档。');
-          } else if (thinkingMode.isTruncated(_fin)) {
-            console.warn('[aiReply] ⚠️ 输出被预算截断 finish=length content=' + _content.length +
-              ' reasoning=' + _reasoning.length + ' max_tokens=' + tokensForThisCall);
-          }
+
+        // ── 截断与「思考吃光预算」的现场记录（2026-11-26）──────────────
+        // 实测：复杂问题上 reasoning 会吃 2500~5700 token。旧配置 max_tokens=1500
+        // 导致正文输出 0 字、finish_reason=length，然后静默走兜底模板话 ——
+        // 用户看到的就是「她想了半天却没说话，感觉有点蠢」。
+        // 这里显式记下来，出问题能一眼定位，而不是靠猜。
+        try {
+          const _fin = completion.choices && completion.choices[0] && completion.choices[0].finish_reason;
+          const _msg = (completion.choices && completion.choices[0] && completion.choices[0].message) || {};
+          const _content = _msg.content || '';
+          const _reasoning = completion._reasoningContent || '';
+          if (thinkingMode.starvedByReasoning(_content, _reasoning)) {
+            console.warn('[aiReply] ⚠️ 正文为空但思考 ' + _reasoning.length + ' 字 —— 预算被思考吃光了' +
+              '（max_tokens=' + tokensForThisCall + '）。这轮只能用兜底话术，下一轮请提高预算或降低思考档。');
+          } else if (thinkingMode.isTruncated(_fin)) {
+            console.warn('[aiReply] ⚠️ 输出被预算截断 finish=length content=' + _content.length +
+              ' reasoning=' + _reasoning.length + ' max_tokens=' + tokensForThisCall);
+          }
         } catch { /* 观测失败不影响主流程 */ }      if (msg.tool_calls?.length > 0) {
         console.log(`[aiReply] tool_calls detail:`, JSON.stringify(msg.tool_calls));
       }

@@ -50,6 +50,7 @@ const executorById = new Map();
 const connectionExecutors = new Map();
 
 const providers = new WeakMap();
+const serviceProviders = new WeakMap();
 const builtinExecutors = new Map();
 // 每次重新注册都产生新的能力对象，旧调用晚到时只更新旧对象。
 const usage = new WeakMap();
@@ -69,7 +70,7 @@ function recordCompletion(cap, failure) {
 function resultFailure(raw) {
     if (typeof raw === "string") {
         if (/^\s*(?:仅限.*主人|（权限不足|现在是在群里，|关于.+这件事我暂时不方便|permission denied|forbidden)/i.test(raw)) return "denied";
-        if (/^\s*(?:error:|前端工具执行错误：|无法执行工具：|前端无此工具：|HTTP [45]\d\d)/i.test(raw)) return "execution";
+        if (/^\s*(?:error:|未配置 (?:Tavily Key|SearXNG 地址)|当前模型服务不支持图像生成|图片生成失败：|搜索失败（HTTP|前端工具执行错误：|无法执行工具：|前端无此工具：|HTTP [45]\d\d)/i.test(raw)) return "execution";
         if (!raw.trimStart().startsWith("{")) return;
         try { raw = JSON.parse(raw); } catch { return; }
     }
@@ -99,12 +100,14 @@ function inventory(scopeId) {
     const describe = (cap) => {
         if (!isActive(cap)) return null;
         const provider = providers.get(cap);
-        const source = cap.scope === "global" ? provider?.source ?? "unknown" : cap.scope;
+        const binding = serviceProviders.get(cap);
+        const providerId = binding ? binding() : provider?.providerId;
+        const source = binding ? "extension" : cap.scope === "global" ? provider?.source ?? "unknown" : cap.scope;
         const missing = cap.scope === "builtin" && !builtinExecutors.has(cap.id);
         return {
             ...usage.get(cap),
-            source, providerId: provider?.providerId, device: "local",
-            state: missing ? "unavailable" : "registered",
+            source, providerId, device: "local",
+            state: missing || (binding && !providerId) ? "unavailable" : "registered",
             authorization: "unknown",
         };
     };
@@ -140,6 +143,7 @@ function loadBuiltin() {
         continue;
       }
       registry.register(cap);
+      if (typeof mod.serviceProvider === "function") serviceProviders.set(cap, mod.serviceProvider);
       if (typeof mod.dispatch === 'function') builtinExecutors.set(cap.id, mod.dispatch);
     } catch (e) {
       // 单个能力加载失败不能拖垮整个注册表（警惕但不致命）。
@@ -149,7 +153,17 @@ function loadBuiltin() {
 }
 
 /** 注册一批全局能力（核心版自执行的 MCP / 技能工具，配置驱动，所有 scope 可见）。 */
+function unregisterExtension(packId) {
+  for (const id of executorById.keys()) {
+    const cap = registry.resolve("", id);
+    const provider = cap && providers.get(cap);
+    if (provider?.source === "extension" && provider.providerId === packId) executorById.delete(id);
+  }
+}
+
 function registerGlobal(tools) {
+  // 扩展工具允许自选名称，注册前先检查内置占用。MCP / Skill 刷新保留原来的延迟加载。
+  if (Array.isArray(tools) && tools.some(t => t?.provider?.source === "extension")) loadBuiltin();
   let n = 0;
   for (const t of Array.isArray(tools) ? tools : []) {
     if (!t || typeof t.name !== 'string' || !t.name.trim() || typeof t.execute !== 'function') continue;
@@ -164,9 +178,11 @@ function registerGlobal(tools) {
       ...(t.timeoutMs ? { timeoutMs: t.timeoutMs } : {}),
       ...(t.truncateChars ? { truncateChars: t.truncateChars } : {}),
     });
+    const previous = registry.resolve("", cap.name);
+    const owner = previous && providers.get(previous);
+    if (previous && isActive(previous) && (previous.scope === "builtin" ||
+        owner?.source === "extension" || t.provider?.source === "extension")) continue;
     if (t.provider) {
-        const previous = registry.resolve("", cap.name);
-        const owner = previous && providers.get(previous);
         const history = previous && usage.get(previous);
         if (previous && isActive(previous) && history && owner?.source === t.provider.source &&
             owner?.providerId === t.provider.providerId) {
@@ -393,6 +409,7 @@ module.exports = {
   registry,
   loadBuiltin,
   registerGlobal,
+  unregisterExtension,
   replaceManagedTools,
   registerConnection,
   unregisterConnection,

@@ -10,6 +10,7 @@
 // 纯逻辑：无 I/O、无随机源（rng 注入）、无 Date.now()（now 注入）。
 
 const clamp01 = (n) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0);
+const { decideOutreach } = require('./presencePolicy');
 
 const NEED_KEYS = ['connect', 'care', 'play', 'learn', 'share', 'create', 'rest'];
 
@@ -409,8 +410,18 @@ function planOutreach(input) {
   const hold = (reason, nextAt) => ({ ...base, fire: false, reason, nextAt });
 
   if (!cfg.enabled) return hold('开关关着', state.nextFireAt);
-  if (cfg.focus) return hold('专注模式（不主动打扰）', state.nextFireAt);
-  if (inQuietHours(cfg, now)) return hold('安静时段', state.nextFireAt);
+  const gate = decideOutreach({
+    event: { source: 'presence', kind: 'presence-tick', privacy: 'owner-private' },
+    audience: input.audience,
+    enabled: true,
+    focus: cfg.focus,
+    inQuietHours: inQuietHours(cfg, now),
+    deviceQuiet: input.deviceQuiet === true,
+    ownerQuiet: input.ownerQuiet === true,
+    moodQuiet: input.moodQuiet === true,
+    careBlocked: input.careBlocked,
+  });
+  if (!gate.allowed) return hold(gate.reason, state.nextFireAt);
 
   const today = localDateKey(now);
   if (state.outreachDate !== today) {

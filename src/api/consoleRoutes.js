@@ -1357,6 +1357,10 @@ function setupConsoleRoutes(app) {
                     name: d.name,
                     online: !!d.online,
                     runtime: d.runtime,
+                    lastSeenAt: d.lastSeenAt,
+                    sync: d.sync || null,
+                    stale: !!d.capsStale,
+                    capsUpdatedAt: d.capsUpdatedAt,
                     reported: !!caps,
                     environment: caps?.environment,
                     // 叶子自报的工具清单（可能还没上报，那时是 null）

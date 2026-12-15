@@ -268,26 +268,37 @@ async function searxngSearch({ query, topic = 'general' } = {}, endpoint) {
 //   - 'searxng'      → 用 searchEndpoint（用户自建，keyless，必填地址）
 //   - 'tavily'       → 用 searchKey（用户配置的 key，必填）
 //   - 'uapis'（默认）→ 用 searchKey 作为可选 UAPI 令牌（无则匿名免 key）
-//   - 未设 provider（旧数据兼容）→ 回退原优先级：searchEndpoint > searchKey > uapis
+//   - 未知非空 provider → 回退原优先级：searchEndpoint > searchKey > uapis
+function searchSource(ctx) {
+    const provider = (ctx.searchProvider || "").toLowerCase();
+    if (provider === "searxng" || provider === "tavily") return provider;
+    if (!provider || provider === "uapis") return "uapis";
+    return ctx.searchEndpoint ? "searxng" : ctx.searchKey ? "tavily" : "uapis";
+}
+
+function inspectToolConfig(ctx) {
+    const source = searchSource(ctx);
+    const search = source === "tavily" ? (ctx.searchKey?.trim() ? "Tavily 已配置密钥" : "Tavily 缺少密钥") :
+        source === "searxng" ? (ctx.searchEndpoint?.trim() ? "SearXNG 已配置地址" : "SearXNG 缺少地址") :
+        "UAPI 支持免密钥搜索";
+    const image = typeof ctx.openai?.images?.generate === "function" ? "客户端有生图接口，模型支持情况未验证" :
+        "当前会话缺少生图接口";
+    return "内置工具配置（未联网验证）\nweb_search " + search + "\ngenerate_image " + image;
+}
+
 async function webSearch(args = {}, ctx = {}) {
-  const provider = (ctx?.searchProvider || '').toLowerCase();
+  const provider = searchSource(ctx ?? {});
   if (provider === 'searxng') {
-    return ctx?.searchEndpoint
+    return ctx?.searchEndpoint?.trim()
       ? await searxngSearch(args, ctx.searchEndpoint)
       : '未配置 SearXNG 地址，无法使用自建搜索。请在设置里填写地址，或把搜索提供商改回「UAPI（默认）」。';
   }
   if (provider === 'tavily') {
-    return ctx?.searchKey
+    return ctx?.searchKey?.trim()
       ? await tavilySearch(args, ctx.searchKey)
       : '未配置 Tavily Key，无法使用 Tavily 搜索。请在设置里填写 Key，或把搜索提供商改回「UAPI（默认）」。';
   }
-  if (provider === 'uapis' || provider === '') {
-    return await uapiSearch(args, ctx?.searchKey);
-  }
-  // 未知 provider 兜底
-  if (ctx?.searchEndpoint) return await searxngSearch(args, ctx.searchEndpoint);
-  if (ctx?.searchKey) return await tavilySearch(args, ctx.searchKey);
-  return await uapiSearch(args);
+  return await uapiSearch(args, ctx?.searchKey);
 }
 
 // AI 生图工具：调用 OpenAI 兼容图像生成接口（复用用户配置的模型 Key 与 endpoint），
@@ -513,6 +524,7 @@ function mergeTools() {
 }
 
 module.exports = {
+  inspectToolConfig,
   TOOL_DEFS,
   runTool,
   // 阶段 D：底层工具函数导出给 capabilities/builtin/*.js 委托执行。

@@ -1,4 +1,5 @@
 // Only host-owned labels enter prompts. No device IDs, raw errors or chat text are retained.
+const { decideOutreach } = require('./services/presence/presencePolicy');
 const network = /组网|节点|同步|掉线|重连|主机|设备/;
 const topics = new Map([
     ["speech.tts", { match: /语音|朗读|音色|合成声音|tts/i, down: "语音合成进程异常", up: "语音合成进程已就绪，实际功能尚未验证" }],
@@ -64,7 +65,10 @@ class EnvironmentEvents {
             this.pending.delete(service);
             return;
         }
-        this.pending.set(service, { at: now, failed });
+        this.pending.set(service, {
+            at: now, failed,
+            event: { source: 'environment', kind: service + (failed ? ':down' : ':up'), privacy: 'owner-private' },
+        });
     }
 
     clear(service) {
@@ -88,8 +92,20 @@ class EnvironmentEvents {
         return gentle ? "gentle" : "";
     }
 
-    hint(turns, now = Date.now()) {
-        if (this.quiet) return;
+    hint(turns, now = Date.now(), context) {
+        // 统一隐私/勿扰闸门：缺身份、群聊、联系人、设备静默、专注或安静时段一律不提示。
+        const verdict = decideOutreach({
+            event: { source: 'environment', kind: 'environment', privacy: 'owner-private' },
+            audience: context && context.audience,
+            enabled: !context || context.enabled !== false,
+            focus: !!context && context.focus === true,
+            inQuietHours: !!context && context.inQuietHours === true,
+            deviceQuiet: this.quiet,
+            ownerQuiet: !!context && context.ownerQuiet === true,
+            moodQuiet: !!context && context.moodQuiet === true,
+            careBlocked: context ? context.careBlocked : undefined,
+        });
+        if (!verdict.allowed) return;
         const user = turns.filter(t => t.role === "user" && typeof t.content === "string")
             .slice(-3).map(t => t.content).join(" ");
         for (const [service, event] of this.pending) {

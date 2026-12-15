@@ -24,6 +24,8 @@ async function run() {
     const manager = new McpManager();
     try {
         const base = 'http://127.0.0.1:' + server.address().port;
+        const { runSkillTool } = require('../src/skills/skillTools');
+        assert.equal(await runSkillTool({ exec: { kind: 'http', url: base + '/auth', method: 'POST' } }, {}), 'HTTP 401');
         manager.applyConfig(['ok', 'auth', 'empty', 'off'].map(id => ({
             id, transport: 'http', url: base + '/' + id, enabled: id !== 'off',
         })));

@@ -282,13 +282,28 @@ function decide(ctx, rawName, args) {
  * 这个函数就是那个列表的来源。
  */
 function listDevices() {
-  return safeMembers().map((m) => ({
-    deviceId: m.deviceId,
-    name: m.name || m.deviceId.slice(0, 8),
-    online: !!m.online,
-    runtime: m.runtime,
-    caps: m.online ? capsOf(m.deviceId) : null,
-  }));
+  return safeMembers().map((m) => {
+    const capabilities = m.capabilities || null;
+    const caps = capabilities
+      ? {
+          environment: capabilities.environment,
+          mcpServers: capabilities.mcpServers,
+          skills: capabilities.skills,
+          toolNames: capabilities.toolNames,
+        }
+      : (m.online ? capsOf(m.deviceId) : null);
+    return {
+      deviceId: m.deviceId,
+      name: m.name || m.deviceId.slice(0, 8),
+      online: !!m.online,
+      runtime: m.runtime,
+      lastSeenAt: m.lastSeenAt,
+      caps,
+      capsStale: capabilities ? !!capabilities.stale : undefined,
+      capsUpdatedAt: capabilities ? capabilities.updatedAt : undefined,
+      sync: m.sync || null,
+    };
+  });
 }
 
 /** 这台设备上能跑哪些工具（叶子自报的能力清单）。 */

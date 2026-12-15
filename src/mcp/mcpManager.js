@@ -16,9 +16,11 @@ const path = require('path');
 const { readJson, writeJsonMerged } = require('../settings/localSettings');
 const { McpManager } = require('./mcpClient');
 const { setLocalTools, getLocalToolNames } = require('../tools');
+const { validSkillTool } = require('../skills/toolValidation');
 const { runSkillTool } = require('../skills/skillTools');
 const standard = require('./standardMcp');
 const { paths: HOME_PATHS } = require('../dataDir');
+const { importedMcpServers } = require('../extensions/resourceLibrary');
 
 /** 标准 MCP 配置文件（mcp.json，数据根顶层）。 */
 const MCP_FILE = HOME_PATHS.mcp;
@@ -54,6 +56,21 @@ function readMcpServers() {
 /** 写标准 MCP 配置（保留文件里的其他顶层键与条目里的未知字段）。 */
 function writeMcpServers(servers) {
     return standard.writeStandardFile(MCP_FILE, servers);
+}
+
+/**
+ * 实际运行时使用的 MCP 服务：用户自己的 mcp.json 配置 + 已明确启用的导入副本。
+ * 导入副本只存在于 imported-resources.json，不写回 mcp.json，因此启停/删除不会动到原生配置。
+ */
+function readEffectiveMcpServers() {
+    const native = readMcpServers();
+    let imported = [];
+    try {
+        imported = importedMcpServers(HOME_PATHS.home, native.map((server) => server.name));
+    } catch (e) {
+        console.warn('[mcp] 读取导入 MCP 配置失败:', e?.message || e);
+    }
+    return [...native, ...imported];
 }
 
 /**
@@ -130,6 +147,7 @@ const manager = new McpManager();
 let refreshTimer = null;
 let revision = 0;
 const checking = new Set();
+let appliedSignature = '';
 
 function publishTools(mcpTools) {
     // 技能工具：prompt 型不进工具表（走 system 指令），只有 tools 型才注册
@@ -138,7 +156,7 @@ function publishTools(mcpTools) {
     for (const s of skills) {
         if (s.enabled === false || !Array.isArray(s.tools)) continue;
         for (const t of s.tools) {
-            if (!t || typeof t.name !== 'string' || !t.name.trim()) continue;
+            if (!validSkillTool(t)) continue;
             skillTools.push({
                 provider: { source: "skill", providerId: s.id },
                 name: `skill__${s.id}__${t.name}`,
@@ -188,8 +206,9 @@ async function refreshTools({ immediate = false } = {}) {
     const current = ++revision;
     if (refreshTimer) clearTimeout(refreshTimer);
     const run = async () => {
-        const mcpServers = readMcpServers();
+        const mcpServers = readEffectiveMcpServers();
         manager.applyConfig(mcpServers);
+        appliedSignature = JSON.stringify(mcpServers);
         const mcpTools = await manager.collectTools();
         if (current !== revision) return;
 
@@ -242,7 +261,9 @@ module.exports = {
     recheckServer,
     onToolsChanged,
     discoveryHealth: () => [...manager.health.entries()],
+    appliedMcpSignature: () => appliedSignature,
     readMcpServers,
+    readEffectiveMcpServers,
     writeMcpServers,
     migrateLegacyMcp,
     readSkills,

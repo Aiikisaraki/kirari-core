@@ -1,3 +1,5 @@
+const { importedSkills } = require("../extensions/resourceLibrary");
+const { validSkillTool } = require("./toolValidation");
 // src/skills/skillMd.js
 // 阶段 D：SKILL.md 渐进披露装载器（core 侧）。
 //
@@ -20,19 +22,19 @@ const SKILLS_JSON = paths.skillsJson;
 let cache = null; // { parsed: ParsedSkill[] }，配置变更时由 invalidate() 清空
 
 /** 扫描 <dataDir>/skills/*\/SKILL.md，解析为 ParsedSkill[]（失败只 warn 跳过）。 */
-function inspectSkills() {
+function inspectSkills(registered) {
     const issues = [];
-    const parsed = scanSkillMd(issues);
+    const parsed = scanSkillMd(issues, registered);
     const names = new Set();
     for (const skill of parsed) {
         const name = skill.meta.name;
         if (names.has(name)) issues.push(JSON.stringify(name) + " 技能同名，请检查目录和配置");
         names.add(name);
     }
-    return ["磁盘可解析技能 " + parsed.length + " 个", ...issues];
+    return ["磁盘可解析技能 " + parsed.length + " 个，按名称可区分 " + names.size + " 个", ...issues];
 }
 
-function scanSkillMd(issues = []) {
+function scanSkillMd(issues = [], registered) {
   const parsed = [];
   if (fs.existsSync(SKILLS_ROOT)) {
     let entries = [];
@@ -69,12 +71,9 @@ function scanSkillMd(issues = []) {
           continue;
         }
         if (Array.isArray(s.tools)) {
-          let valid = 0;
-          for (const tool of s.tools) {
-            const exec = tool?.exec;
-            if (tool?.name && (exec?.kind === "echo" || (exec?.kind === "http" && /^https?:\/\//i.test(exec.url)))) valid++;
-          }
+          const valid = s.tools.filter(validSkillTool).length;
           issues.push(label + " 工具配置 " + valid + "/" + s.tools.length +
+              (registered ? "，当前登记 " + (registered.get(s.id) ?? 0) + " 个" : "") +
             (valid < s.tools.length ? "，请检查工具名、执行方式和 HTTP 地址" : ""));
         } else if (!String(s.prompt || "").trim()) {
           issues.push(label + " 缺少提示词或工具定义");
@@ -96,7 +95,9 @@ function scanSkillMd(issues = []) {
 /** 取全部解析好的技能（带缓存）。 */
 function getSkills() {
   if (!cache) cache = { parsed: scanSkillMd() };
-  return cache.parsed;
+    const base = cache.parsed;
+    const names = new Set(base.map(skill => skill.meta.name));
+    return [...base, ...importedSkills(path.dirname(SKILLS_ROOT)).filter(skill => !names.has(skill.meta.name))];
 }
 
 /** 配置变更后调用，令缓存失效。 */

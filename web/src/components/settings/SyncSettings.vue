@@ -325,7 +325,25 @@ function capsSummary(deviceId) {
     const parts = [];
     if (c.mcpServers?.length) parts.push(`MCP ${c.mcpServers.length} 个`);
     if (c.skills?.length) parts.push(`技能 ${c.skills.length} 个`);
-    return parts.length ? `可以远程调用：${parts.join("、")}` : "";
+    const text = parts.length ? `可以远程调用：${parts.join("、")}` : "";
+    return [text, c.stale ? "上次已知能力（当前离线，仅展示）" : ""].filter(Boolean).join(" · ");
+}
+
+function memberSyncText(sync) {
+    if (!sync) return "";
+    const parts = [];
+    if (sync.configError) parts.push(`配置同步失败：${sync.configError}`);
+    else if (sync.expectedConfigVersion !== undefined) {
+        parts.push(sync.inSync
+            ? `配置已同步 v${sync.ackedConfigVersion}`
+            : `等待配置确认 v${sync.expectedConfigVersion}${sync.ackedConfigVersion !== undefined ? `（当前 v${sync.ackedConfigVersion}）` : ""}`);
+    }
+    if (sync.backfillReceived) parts.push(`已接收离线补传 ${sync.backfillReceived} 条`);
+    return parts.join(" · ");
+}
+
+function lastSeenText(ts) {
+    return ts ? `最近在线 ${fmtTime(ts)}` : "";
 }
 
 onMounted(() => {
@@ -488,11 +506,14 @@ onUnmounted(() => {
       <div v-if="!snap?.members?.length" class="dim">还没有设备接入。</div>
       <div v-for="m in snap.members" :key="m.deviceId" class="list-item">
         <div class="list-main">
-          <div class="list-title"><strong>{{ m.name || m.deviceId }}</strong></div>
+          <div class="list-title"><strong>{{ m.name || m.deviceId }}</strong><span class="pill" :class="m.online ? 'ok' : 'bad'">{{ m.online ? "在线" : "离线" }}</span></div>
           <div class="list-desc dim"><code>{{ m.deviceId }}</code></div>
+          <div v-if="m.runtime" class="list-desc dim">{{ m.runtime.product === "core" ? "Core" : "桌宠版" }} {{ m.runtime.version }}</div>
+          <div v-if="!m.online && m.lastSeenAt" class="list-desc dim">{{ lastSeenText(m.lastSeenAt) }}</div>
           <!-- 那台机器上装了哪些 MCP / skill（阶段 5）：
                点名让它干活之前，先能看见它有什么可用的。 -->
           <div v-if="capsSummary(m.deviceId)" class="list-desc dim">{{ capsSummary(m.deviceId) }}</div>
+          <div v-if="memberSyncText(m.sync)" class="list-desc dim">{{ memberSyncText(m.sync) }}</div>
         </div>
         <div class="list-ops">
           <button class="mini danger" @click="removeDevice(m.deviceId, m.name)">移除</button>
@@ -532,6 +553,18 @@ onUnmounted(() => {
         </div>
         <div class="row-control">
           <button class="btn btn--primary btn--sm" :disabled="busy" @click="flushBackfill">立即同步</button>
+        </div>
+      </div>
+      <div class="row" v-if="snap?.leafSync?.configError">
+        <div class="row-text">
+          <h3>最近一次配置下发应用失败</h3>
+          <p>{{ snap.leafSync.configError }}。本机仍使用原有配置。</p>
+        </div>
+      </div>
+      <div class="row" v-else-if="snap?.leafSync?.configAppliedAt">
+        <div class="row-text">
+          <h3>配置已同步 v{{ snap.leafSync.configVersion }}</h3>
+          <p>应用时间：{{ fmtTime(snap.leafSync.configAppliedAt) }}</p>
         </div>
       </div>
 

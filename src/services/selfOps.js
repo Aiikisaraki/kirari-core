@@ -294,8 +294,10 @@ function inspectNodes(ctx) {
         const tools = capabilities.inventory(ctx.capScope || "local::anon");
         return render("本机工具目录，授权以调用时检查为准", tools.map(tool => {
             const provider = tool.providerId ? " " + JSON.stringify(tool.providerId.slice(0, 64)) : "";
-            const state = tool.state === "registered" ? "已注册" : "执行器缺失";
-            const label = tool.name + " [" + tool.source + provider + " / " + tool.scope + "] " + state;
+            const state = tool.source === "extension" && tool.scope === "builtin"
+                ? (tool.providerId ? "插件服务已绑定" : "插件服务未绑定，详查 extensions")
+                : tool.state === "registered" ? "已注册" : "执行器缺失";
+            const label = tool.name + " [" + tool.source + provider + " / " + (tool.source === "extension" && tool.scope === "builtin" ? "宿主入口" : tool.scope) + "] " + state;
             if (!tool.attempts) return label + "，尚无调用记录";
             const reasons = { timeout: "超时", denied: "权限拒绝", execution: "执行报错", connection: "连接失败", missing_executor: "执行器缺失" };
             const outcome = tool.failure ? reasons[tool.failure] : "成功";
@@ -305,19 +307,39 @@ function inspectNodes(ctx) {
         }).sort());
     }
     const devices = require("./toolRouting").listDevices();
+    const timeText = (value) => Number.isFinite(Number(value)) && Number(value) > 0 ? new Date(Number(value)).toISOString() : "未知";
+    const syncText = (device) => {
+        const sync = device.sync;
+        if (!sync) return "";
+        const parts = [];
+        if (sync.configError) parts.push("配置同步失败：" + sync.configError);
+        else if (sync.expectedConfigVersion !== undefined) {
+            parts.push(sync.inSync ? "配置已同步 v" + sync.ackedConfigVersion :
+                "配置待确认 v" + sync.expectedConfigVersion + (sync.ackedConfigVersion !== undefined ? "（当前 v" + sync.ackedConfigVersion + "）" : ""));
+        }
+        if (sync.backfillReceived) parts.push("已接收离线补传 " + sync.backfillReceived + " 条");
+        return parts.join("，");
+    };
     const summary = (device) => {
         const name = JSON.stringify(String(device.name).slice(0, 64));
         const label = name + " [" + device.deviceId + "] ";
-        if (!device.online) return label + "离线，当前无法远程调用";
         const runtime = device.runtime;
         const version = runtime ? (runtime.product === "desktop" ? "桌宠版 " : "Core ") + runtime.version : "版本未知";
         const caps = device.caps;
-        const status = label + "在线 " + version;
-        if (!caps) return status + "，能力尚未上报";
-        const count = Array.isArray(caps.toolNames) ? "已上报工具 " + caps.toolNames.length + " 个" : "工具明细未知";
-        const environment = !Array.isArray(caps.environment) ? "感知能力未知" :
-            caps.environment.includes("display-layout") ? "支持显示器布局检测" : "未列出感知能力";
-        return [status, count, environment].join("，");
+        const capabilityText = () => {
+            if (!caps) return "能力尚未上报";
+            const count = Array.isArray(caps.toolNames) ? "已上报工具 " + caps.toolNames.length + " 个" : "工具明细未知";
+            const environment = !Array.isArray(caps.environment) ? "感知能力未知" :
+                caps.environment.includes("display-layout") ? "支持显示器布局检测" : "未列出感知能力";
+            const updated = device.capsUpdatedAt ? "能力上报于 " + timeText(device.capsUpdatedAt) : "";
+            return [count, environment, updated].filter(Boolean).join("，");
+        };
+        const extras = [syncText(device)].filter(Boolean);
+        if (!device.online) {
+            return [label + "离线，当前无法远程调用", "最近在线 " + timeText(device.lastSeenAt), version,
+                capabilityText() + (caps ? "（离线期间不更新，仅作上次已知）" : ""), ...extras].join("，");
+        }
+        return [label + "在线 " + version, capabilityText(), ...extras].join("，");
     };
     if (!query) return render("中心可见的叶子设备", devices.map(summary));
     const matches = devices.filter(d => d.deviceId === query || d.name === query);
@@ -332,10 +354,40 @@ function inspectNodes(ctx) {
 
 // 仅比较同一宿主内主人上次查询的快照，不跨设备或会话写入记忆。
 const previousExtensions = new WeakMap();
+function discoveryReport(tools, detailed = false) {
+    const lines = [];
+    const counts = (source) => {
+        const result = new Map();
+        for (const tool of tools) {
+            if (tool.source !== source || !tool.providerId || tool.state !== "registered") continue;
+            result.set(tool.providerId, (result.get(tool.providerId) ?? 0) + 1);
+        }
+        return result;
+    };
+    try {
+        const registered = counts("mcp");
+        const health = require("../mcp/mcpManager").discoveryHealth();
+        lines.push("本机 MCP 最近一次工具发现记录，共 " + health.length + " 个服务，其中 " +
+            health.filter(([id]) => registered.has(id)).length + " 个在当前会话登记了工具。发现或登记不保证调用成功。");
+        if (detailed) for (const [id, state] of health) {
+            lines.push(JSON.stringify(String(id).slice(0, 64)) + " " + state + "，当前登记 " + (registered.get(id) ?? 0) + " 个");
+        }
+    } catch { lines.push("MCP 发现状态未知。"); }
+    try {
+        const skills = require("../skills/skillMd").inspectSkills(counts("skill"));
+        if (detailed) lines.push(...skills);
+        else lines.push(skills[0] + "。工具配置与停用情况查 diagnose。");
+    } catch { lines.push("技能配置状态未知。"); }
+    return lines;
+}
+
 async function capabilityOverview(ctx) {
     const lines = ["本机能力概览（Core）。注册不代表已授权或调用成功。"];
+    if (ctx.toolConfig) lines.push(ctx.toolConfig);
+    lines.push("语音合成和 B 站探索由插件提供，分别查 extensions 中的 speech.tts 和 bili.explore。");
     try {
         const tools = capabilities.inventory(ctx.capScope || "local::anon");
+        lines.push(...discoveryReport(tools));
         const sources = [...new Set(tools.map(tool => tool.source))].sort();
         const counts = sources.map(source => source + " " + tools.filter(tool => tool.source === source).length);
         lines.push("本机工具 " + tools.length + " 项（" + (counts.join("，") || "无") + "），未就绪 " +
@@ -345,19 +397,23 @@ async function capabilityOverview(ctx) {
     try {
         const devices = require("./toolRouting").listDevices();
         const online = devices.filter(device => device.online);
-        lines.push("叶子节点在线 " + online.length + "/" + devices.length + "，其中 " +
-            online.filter(device => !device.caps).length + " 个尚未上报能力。远程工具查 nodes。");
+    lines.push("叶子节点在线 " + online.length + "/" + devices.length + "，其中 " +
+        online.filter(device => !device.caps).length + " 个尚未上报能力" +
+        (online.filter(device => device.sync && device.sync.expectedConfigVersion !== undefined && !device.sync.inSync).length
+            ? "，配置待确认 " + online.filter(device => device.sync && device.sync.expectedConfigVersion !== undefined && !device.sync.inSync).length + " 个" : "") +
+        "。远程工具查 nodes。");
     } catch { lines.push("节点状态未知。"); }
     try { lines.push(require("../environment").environment.describe()); } catch { lines.push("环境状态未知。"); }
     try {
         const host = require("../extensions/host").getExtensionHost();
         if (!host) lines.push("扩展宿主尚未就绪。");
         else {
-            const { packs } = await host.inventory();
+            const { packs, services } = await host.inventory();
             const states = [...new Set(packs.map(pack => pack.state))].sort();
             lines.push("扩展 " + packs.length + " 个。" +
                 states.map(state => state + " " + packs.filter(pack => pack.state === state).length).join("，") +
-                " 详情查 extensions。");
+                " 服务已绑定 " + services.filter(service => service.provider).length + "/" + services.length +
+                "，绑定不保证调用成功。详情查 extensions。");
         }
     } catch { lines.push("扩展状态未知。"); }
     return lines.join("\n");
@@ -376,10 +432,17 @@ async function readForTool(topic, ctx = {}) {
     if (String(topic).toLowerCase() === "environment") return require("../environment").environment.describe();
     const host = require("../extensions/host").getExtensionHost();
     if (!host) return "扩展宿主尚未就绪，无法确认当前能力。";
-    const { packs } = await host.inventory();
+    const { packs, services } = await host.inventory();
     const previous = previousExtensions.get(host);
     const current = new Map();
     const lines = ["本机扩展实时检查。声明不等于可直接调用的工具，运行状态不保证外部服务可用。"];
+    const labels = { unbound: "未绑定", unknown: "状态未知", error: "进程异常", idle: "休眠（调用时唤醒）", running: "运行中", stopped: "进程未运行" };
+    for (const service of services) {
+        lines.push(service.key + " " + labels[service.state] +
+            (service.provider ? " 当前提供者 " + JSON.stringify(service.provider) : "") +
+            (service.selected ? " 指定提供者 " + JSON.stringify(service.selected) : "") +
+            (service.reasons.length ? " 检查结果 " + JSON.stringify(service.reasons) : ""));
+    }
     for (const pack of packs) {
         const state = pack.state === "休眠" ? "休眠（调用时唤醒）" : pack.state;
         const before = previous?.get(pack.id);
@@ -517,8 +580,7 @@ function read(topic, ctx = {}) {
             checks.push("能力注册表已登记 " + capCount + " 个工具");
             if (roleOf(ctx) === "owner" && !ctx.isGroup && ctx.isOwner !== false &&
                 (ctx.isOwner === true || ctx.trustedLocal === true)) {
-                const skills = require("../skills/skillMd").inspectSkills();
-                checks.push(...skills);
+                checks.push(...discoveryReport(capabilities.inventory(ctx.capScope || "local::anon"), true));
                 const host = require("../extensions/host").getExtensionHost();
                 if (host) {
                     const packs = host.status();
@@ -529,11 +591,6 @@ function read(topic, ctx = {}) {
                     }
                 } else {
                     checks.push("扩展宿主尚未就绪");
-                }
-                const health = require("../mcp/mcpManager").discoveryHealth();
-                checks.push("本机 MCP 最近一次工具发现记录，共 " + health.length + " 个服务");
-                for (const [id, state] of health) {
-                    checks.push(JSON.stringify(String(id).slice(0, 64)) + " " + state);
                 }
             }
             checks.push(`思考模式：${modelConfigFile.getThinking()}`);

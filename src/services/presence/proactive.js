@@ -22,6 +22,8 @@
 //   · 安静时段一律不主动（半夜三点找人很怪）；
 //   · 拒绝是正常选项：提示里必须写明「不想说就跳过」。
 
+const { decideOutreach } = require('./presencePolicy');
+
 /** 聊完补话的等待窗口（毫秒）：回完 30~90 秒再决定要不要补一句。 */
 const FOLLOWUP_MIN_MS = 30 * 1000;
 const FOLLOWUP_MAX_MS = 90 * 1000;
@@ -126,16 +128,23 @@ function markUsed(ledger, today, now) {
 function gate(input) {
   const o = input || {};
   const cfg = o.cfg || {};
-  if (cfg.enabled === false) return { fire: false, reason: "主动联系关着" };
-  if (o.focus === true || cfg.focus === true) return { fire: false, reason: "专注模式（不主动打扰）" };
-  if (o.inQuietHours === true) return { fire: false, reason: "安静时段" };
   const used = usedToday(o.ledger, o.today);
-  const dailyMax = Number(cfg.dailyMax);
-  if (Number.isFinite(dailyMax) && dailyMax > 0 && used >= dailyMax) {
-    return { fire: false, reason: "今天已经主动说过 " + used + " 次" };
-  }
-  if (!roll(o.chance, o.rng)) return { fire: false, reason: "这一轮没掷中" };
-  return { fire: true, reason: "可以说" };
+  const verdict = decideOutreach({
+    event: { source: 'presence', kind: 'proactive-gate', privacy: 'owner-private' },
+    audience: o.audience,
+    enabled: cfg.enabled !== false,
+    focus: o.focus === true || cfg.focus === true,
+    inQuietHours: o.inQuietHours === true,
+    deviceQuiet: o.deviceQuiet === true,
+    ownerQuiet: o.ownerQuiet === true,
+    moodQuiet: o.moodQuiet === true,
+    careBlocked: o.careBlocked,
+    dailyMax: cfg.dailyMax,
+    usedToday: used,
+    chance: o.chance,
+    rng: o.rng,
+  });
+  return { fire: verdict.allowed, reason: verdict.reason };
 }
 
 /**

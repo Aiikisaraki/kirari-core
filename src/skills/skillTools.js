@@ -39,7 +39,7 @@ async function runHttp(exec, args) {
                 data += c;
                 if (data.length > 500_000) req.destroy();
             });
-            res.on('end', () => resolve(data.slice(0, 4000) || `(空响应，HTTP ${res.statusCode})`));
+            res.on('end', () => resolve(res.statusCode >= 400 ? 'HTTP ' + res.statusCode : data.slice(0, 4000) || `(空响应，HTTP ${res.statusCode})`));
         });
         req.setTimeout(15000, () => {
             req.destroy();

@@ -1,22 +1,32 @@
-// src/extensions/host.js
-//
-// 核心版（Node 服务）的扩展宿主 —— 与桌宠端 electron/extensions 同一套契约。
-//
-// 与桌宠端的差别：**进程内直跑，不是 sidecar**。
-//   桌宠端把扩展放独立进程，是因为语音栈依赖（onnxruntime / torch）与 Electron ABI 冲突；
-//   核心版本来就是 Node 服务，没有 ABI 问题，起子进程纯属浪费。
-//   契约层面两者一致：同一份 manifest.json、同一批动词（service.call / capability.call），
-//   同一个扩展包目录（~/.kirari/extensions/<pack-id>/，两端共享，装一次两端可用）。
-//
-// 宿主只认两个通用动词，不认识任何业务。语音包在这里就是 "speech.tts" 这个 id。
+// Core 与桌宠通过独立子进程运行扩展，使用相同的清单与 JSON-RPC 契约。
+// 修改协议请编辑 kirari-agent/src/extensionProtocol.ts 并重新生成两端产物。
 
 const { environment } = require("../environment");
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const EXTENSION_API_VERSION = 1;
-const ALLOWED_PERMISSIONS = ["network", "filesystem:models", "filesystem:data", "microphone", "camera"];
+const { EXTENSION_API_VERSION, ALLOWED_PERMISSIONS, parseManifest, validateHello,
+  inspectResources, validateCapabilityList, EXTENSION_METHODS } = require('./protocol');
+const { normalizeSettingsSchema, validateSettingsValues } = require('./settingsSchema');
+
+function readSettingsFile(rootDir) {
+  const file = path.join(rootDir, 'settings.json');
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error();
+    for (const [packId, settings] of Object.entries(raw)) {
+      if (!packId || !settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error();
+      for (const [id, values] of Object.entries(settings)) {
+        if (!id || !values || typeof values !== 'object' || Array.isArray(values)) throw new Error();
+      }
+    }
+    return raw;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error('settings.json 无法读取或格式错误，请先修复设置文件');
+  }
+}
 
 function readGrants(rootDir) {
   const grants = new Map();
@@ -41,42 +51,6 @@ function missingPermissions(manifest, rootDir) {
   return required.filter(permission => !granted.includes(permission));
 }
 
-/** 与桌宠端 manifest.ts 同一套校验规则（这里是 JS 实现）。 */
-function parseManifest(raw, dir) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('manifest must be a JSON object');
-  }
-  const m = raw;
-  const id = String(m.id || '').trim();
-  if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(id)) {
-    throw new Error('bad extension id: ' + id);
-  }
-  const version = String(m.version || '').trim();
-  if (!/^\d+\.\d+\.\d+/.test(version)) {
-    throw new Error('bad semver: ' + version);
-  }
-  const apiVersion = Number(m.apiVersion);
-  if (!Number.isFinite(apiVersion)) throw new Error('apiVersion must be a number');
-  if (apiVersion > EXTENSION_API_VERSION) {
-    throw new Error('pack needs API v' + apiVersion + ', host supports v' + EXTENSION_API_VERSION);
-  }
-  const engine = m.engine || {};
-  if (engine.runtime !== 'sidecar') throw new Error('unsupported runtime: ' + engine.runtime);
-  if (engine.protocol !== 'jsonrpc-stdio@1') throw new Error('unsupported protocol: ' + engine.protocol);
-  const command = String(engine.command || '');
-  if (!command || path.isAbsolute(command) || command.includes('..')) {
-    throw new Error('engine.command must be a relative path inside the pack');
-  }
-  const contributions = Array.isArray(m.contributions)
-    ? m.contributions.filter((c) => c && typeof c.id === 'string')
-    : [];
-  const permissions = m.permissions === undefined ? [] : m.permissions;
-  if (!Array.isArray(permissions) || permissions.some(p => !ALLOWED_PERMISSIONS.includes(p))) {
-    throw new Error("权限声明无效或包含未知权限");
-  }
-  return { id, name: String(m.name || id), version, apiVersion, engine, contributions, permissions, dir };
-}
-
 /** 扫描扩展目录（一层子目录，各自带 manifest.json）。 */
 function discover(rootDir) {
   const out = [];
@@ -97,7 +71,7 @@ function discover(rootDir) {
       continue;
     }
     try {
-      out.push({ manifest: parseManifest(raw, dir), dir, error: null });
+      out.push({ manifest: parseManifest(raw), dir, error: null });
     } catch (e) {
       out.push({ manifest: { id: entry.name, name: entry.name, dir }, dir, error: e.message });
     }
@@ -107,9 +81,10 @@ function discover(rootDir) {
 
 /** 一个已加载的扩展包：持有 sidecar 进程与挂起的 JSON-RPC 请求。 */
 class ExtensionProcess {
-  constructor(item, logger) {
+  constructor(item, logger, rootDir) {
     this.manifest = item.manifest;
     this.dir = item.dir;
+    this.rootDir = rootDir || path.dirname(item.dir);
     this.log = logger || console;
     this.child = null;
     this.buffer = '';
@@ -126,8 +101,8 @@ class ExtensionProcess {
 
   ensureStarted(timeoutMs = 10000) {
     if (this.disposed) return Promise.reject(new Error('pack unloaded'));
-    if (this.child && !this.child.killed) return Promise.resolve();
     if (this.starting) return this.starting;
+    if (this.child && !this.child.killed) return Promise.resolve();
 
     this.starting = new Promise((resolve, reject) => {
       const engine = this.manifest.engine;
@@ -150,7 +125,8 @@ class ExtensionProcess {
           });
 
       child.stdout.setEncoding('utf-8');
-      child.stdout.on('data', (chunk) => this.onData(chunk));
+      this.buffer = '';
+      child.stdout.on('data', chunk => { if (this.child === child) this.onData(chunk); });
       child.stderr.setEncoding('utf-8');
       child.stderr.on('data', (chunk) => {
         const text = String(chunk).trim();
@@ -174,18 +150,28 @@ class ExtensionProcess {
       });
 
       this.child = child;
-      const timer = setTimeout(() => {
-        reject(new Error('handshake timeout (' + this.packId + ')'));
-      }, timeoutMs);
-
-      this.request('host.hello', {
+      let settings = {};
+      try {
+        const store = readSettingsFile(this.rootDir);
+        for (const c of this.manifest.contributions) {
+          if (c.type !== 'settings' || !c.schema) continue;
+          try {
+            settings[c.id] = validateSettingsValues(
+              normalizeSettingsSchema(c.schema), (store[this.packId] || {})[c.id] || {}, { partial: true },
+            );
+          } catch { /* 声明或旧值无效时不阻断启动，设置页会提示 */ }
+        }
+      } catch { /* settings.json 损坏不影响扩展启动 */ }
+      this.request(EXTENSION_METHODS.hello, {
         apiVersion: this.manifest.apiVersion,
         hostName: 'kirari-core',
-        hostVersion: null,
+        hostVersion: require('../../package.json').version,
         userDataDir: this.dir,
-      })
-        .then(() => {
-          clearTimeout(timer);
+        ...(Object.keys(settings).length ? { settings } : {}),
+      }, timeoutMs)
+        .then(reply => {
+          validateHello(this.manifest, reply);
+          if (this.child !== child) throw new Error("扩展握手已取消");
           this.idle = false;
           if (this.lastError) this.onHealth?.(false);
           this.lastError = "";
@@ -193,7 +179,7 @@ class ExtensionProcess {
           resolve();
         })
         .catch((e) => {
-          clearTimeout(timer);
+          if (this.child === child) this.stop();
           reject(e);
         });
     });
@@ -246,6 +232,14 @@ class ExtensionProcess {
     });
   }
 
+  /** 单向通知；进程未启动时忽略（下次握手会带最新设置）。 */
+  notify(method, params) {
+    if (!this.child) return;
+    try {
+      this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params: params ?? null }) + '\n');
+    } catch { /* 进程已退出，忽略 */ }
+  }
+
   /** 空闲回收：一段时间没请求就把进程收掉，下次自动拉起。 */
   touch() {
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -254,10 +248,16 @@ class ExtensionProcess {
     if (this.idleTimer.unref) this.idleTimer.unref();
   }
 
+  async callCapability(name, args) {
+    await this.ensureStarted();
+    this.touch();
+    return this.request(EXTENSION_METHODS.capabilityCall, { name, args: args ?? null });
+  }
+
   async callService(serviceId, method, params, timeoutMs) {
     await this.ensureStarted();
     this.touch();
-    return this.request('service.call', { serviceId, method, params: params ?? null }, timeoutMs);
+    return this.request(EXTENSION_METHODS.serviceCall, { serviceId, method, params: params ?? null }, timeoutMs);
   }
 
   stop() {
@@ -389,11 +389,25 @@ class ExtensionHost {
         issues.push(label + " " + error.message);
         continue;
       }
-      const proc = new ExtensionProcess(item, this.log);
+    const proc = new ExtensionProcess(item, this.log, this.rootDir);
       this.startingPacks.set(proc.packId, proc);
       try {
         await proc.ensureStarted();
         if (proc.disposed) continue;
+        if (item.manifest.contributions.some(c => c.type === "capability")) {
+          const result = await proc.request(EXTENSION_METHODS.capabilityList, null);
+          if (proc.disposed) continue;
+          const tools = validateCapabilityList(item.manifest, result);
+          const registry = require("../capabilities/registry");
+          for (const tool of tools) {
+            const count = registry.registerGlobal([{
+              ...tool, provider: { source: "extension", providerId: proc.packId },
+              execute: args => proc.callCapability(tool.name, args),
+            }]);
+            if (!count) throw new Error("工具名称冲突或无效 " + tool.name);
+            proc.registeredTools = true;
+          }
+        }
         for (const c of item.manifest.contributions) {
           if (c.type === 'service') {
             this.services.set(c.id, proc);
@@ -408,6 +422,7 @@ class ExtensionHost {
         if (target && !restart) proc.onHealth(false);
         this.log.info('[ext] loaded ' + proc.packId + '@' + item.manifest.version);
       } catch (e) {
+        if (proc.registeredTools) require("../capabilities/registry").unregisterExtension(proc.packId);
         proc.stop();
         if (proc.disposed) continue;
         issues.push(label + " 启动或注册失败，请检查运行环境和宿主日志");
@@ -442,6 +457,8 @@ class ExtensionHost {
   inventory() {
     const found = discover(this.rootDir);
     const live = this.status();
+    let choices;
+    try { choices = this.readPreferences(); } catch { /* 保留运行状态，标记配置不可读 */ }
     const claims = new Map();
     for (const item of found) {
       if (item.error || !fs.existsSync(path.join(item.dir, item.manifest.engine.command))) continue;
@@ -453,17 +470,28 @@ class ExtensionHost {
     }
     const packs = found.map(({ manifest, dir, error }) => {
       const { id, name, version, contributions = [] } = manifest;
+      const duplicate = found.filter(item => !item.error && item.manifest.id === id).length > 1;
+      const resources = error ? [] : inspectResources(manifest, duplicate, file => {
+          try {
+              let current = dir;
+              for (const part of file.split("/")) {
+                  current = path.join(current, part);
+                  if (fs.lstatSync(current).isSymbolicLink()) return false;
+              }
+              return fs.statSync(current).isFile();
+          } catch { return false; }
+      });
       const keys = contributions.map(c => c.type + "/" + c.id);
       const active = live.find(p => p.packId === id && this.packs.get(id)?.dir === dir);
       const reasons = [];
       if (error) reasons.push("清单无效");
       else {
         if (!fs.existsSync(path.join(dir, manifest.engine.command))) reasons.push("缺少入口文件");
-        if (found.filter(item => !item.error && item.manifest.id === id).length > 1) reasons.push("扩展 ID 重复");
+        if (duplicate) reasons.push("扩展 ID 重复");
         try {
           const missing = missingPermissions(manifest, this.rootDir);
           if (missing.length) reasons.push("缺少授权 " + missing.join(", "));
-          const choices = this.readPreferences();
+          if (!choices) throw new Error("Invalid preferences");
           for (const key of keys) {
             const selected = choices.get(key);
             if (selected && selected !== id) reasons.push(key + " 已指定 " + selected);
@@ -475,9 +503,31 @@ class ExtensionHost {
       }
       const state = !active ? "未启动" : active.error ? "异常" : active.idle ? "休眠" :
         active.running ? "运行中" : "未运行";
-      return { id, name, version: error ? undefined : version, keys, state, reasons, active: !!active };
+      return { id, name, version: error ? undefined : version, keys, resources, state, reasons, active: !!active };
     });
-    return { packs, issues: this.startupIssues };
+    // 以实际服务注册为准，配置变更或磁盘文件移除后旧进程可能仍在运行。
+    const bindings = new Map([...this.services].map(([id, proc]) => ["service/" + id, proc.packId]));
+    const keys = new Set([...bindings.keys(), ...packs.flatMap(pack => pack.keys), ...(choices?.keys() ?? [])]);
+    const services = [...keys].filter(key => /^service\/[a-z0-9._-]+$/.test(key)).sort().map(key => {
+        const selected = choices?.get(key) ?? null;
+        const provider = bindings.get(key) ?? null;
+        const active = live.find(item => item.packId === provider);
+        const state = !provider ? "unbound" : !active ? "unknown" : active.error ? "error" :
+            active.idle ? "idle" : active.running ? "running" : "stopped";
+        const candidates = packs.filter(pack => pack.keys.includes(key) && (!selected || pack.id === selected));
+        const reasons = new Set();
+        if (!choices) reasons.add("提供者配置不可读");
+        if (selected && !candidates.length) reasons.add("未发现指定提供者的服务声明");
+        if (provider && selected && provider !== selected) reasons.add("当前绑定与指定提供者不一致");
+        if (!provider) {
+            for (const pack of candidates) for (const reason of pack.reasons) reasons.add(reason);
+            if (!reasons.size) reasons.add("尚未绑定，请检查扩展启动状态");
+        } else if (!packs.some(pack => pack.active && pack.id === provider && pack.keys.includes(key))) {
+            reasons.add("当前绑定与磁盘清单不一致");
+        }
+        return { key, selected, provider, state, reasons: [...reasons] };
+    });
+    return { packs, services, issues: this.startupIssues };
   }
 
   readPreferences() {
@@ -572,10 +622,83 @@ class ExtensionHost {
     }
   }
 
+  /** 通用插件设置：按清单里的 settings 贡献返回字段定义、当前值与错误。 */
+  settingsChoices() {
+    const found = discover(this.rootDir);
+    const issues = [];
+    let store = {};
+    let storeError = '';
+    try {
+      store = readSettingsFile(this.rootDir);
+    } catch (error) {
+      storeError = error.message || 'settings.json 无法读取';
+      issues.push(storeError);
+    }
+    const counts = new Map();
+    for (const item of found) {
+      if (!item.error) counts.set(item.manifest.id, (counts.get(item.manifest.id) || 0) + 1);
+    }
+    const rows = [];
+    for (const item of found) {
+      if (item.error) continue;
+      const { manifest } = item;
+      const duplicate = (counts.get(manifest.id) || 0) > 1;
+      for (const c of manifest.contributions) {
+        if (c.type !== 'settings') continue;
+        let fields = [];
+        let values = {};
+        let error = '';
+        if (duplicate) error = '扩展 ID 重复，设置不生效';
+        else if (!c.schema) error = '扩展未声明设置结构';
+        else {
+          try {
+            const schema = normalizeSettingsSchema(c.schema);
+            fields = schema.fields;
+            if (storeError) error = storeError;
+            else {
+              try {
+                values = validateSettingsValues(schema, ((store[manifest.id] || {})[c.id]) || {}, { partial: true });
+              } catch {
+                error = '已保存的设置与当前声明不符，请重新填写并保存';
+                values = validateSettingsValues(schema, {}, { partial: true });
+              }
+            }
+          } catch (e) {
+            error = e.message || '设置声明无效';
+          }
+        }
+        rows.push({
+          packId: manifest.id, packName: manifest.name, packVersion: manifest.version,
+          id: c.id, title: c.title, description: c.description,
+          fields, values, ...(error ? { error } : {}), active: !!this.packs.get(manifest.id),
+        });
+      }
+    }
+    return { rows, issues };
+  }
+
+  /** 校验并保存某项插件设置；只在校验通过后落盘并通知运行中的扩展进程。 */
+  setSettings(packId, id, values) {
+    const found = discover(this.rootDir).filter(item => !item.error && item.manifest.id === packId);
+    if (found.length !== 1) throw new Error('扩展不存在或 ID 重复');
+    const contribution = found[0].manifest.contributions.find(c => c.type === 'settings' && c.id === id);
+    if (!contribution) throw new Error('找不到插件设置声明');
+    if (!contribution.schema) throw new Error('扩展未声明设置结构');
+    const schema = normalizeSettingsSchema(contribution.schema);
+    const clean = validateSettingsValues(schema, values);
+    const store = readSettingsFile(this.rootDir);
+    store[packId] = store[packId] || {};
+    store[packId][id] = clean;
+    this.writeConfig('settings.json', store);
+    const proc = this.packs.get(packId) || this.startingPacks.get(packId);
+    proc?.notify(EXTENSION_METHODS.settingsChanged, { settingsId: id, values: clean });
+    return clean;
+  }
+
   writeConfig(name, data) {
     const file = path.join(this.rootDir, name);
     const temp = file + "." + process.pid + "." + Date.now();
-    fs.writeFileSync(temp, JSON.stringify(data, null, 2), { flag: "wx" });
+    fs.writeFileSync(temp, JSON.stringify(data, null, 2), { flag: "wx", mode: 0o600 });
     try {
       fs.renameSync(temp, file);
     } finally {
@@ -595,6 +718,7 @@ class ExtensionHost {
       }
     }
     proc.disposed = true;
+    if (proc.registeredTools) require("../capabilities/registry").unregisterExtension(proc.packId);
     proc.stop();
   }
 

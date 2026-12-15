@@ -349,6 +349,15 @@ wscat -c "ws://127.0.0.1:9089/ws?token=<builtin-token>"
 
 **记忆四池（person/self/scene/global）与披露分级未改动**——在场感是新增层，不碰任何既有记忆逻辑。
 
+### 统一事件、隐私与勿扰决策
+
+环境事件（扩展服务/组网变化）与主动行为（随机 presence tick、聊完补话、久未联系、自定义主动开口）统一经过 `src/services/presence/presencePolicy.js`；桌宠端对称实现为 `electron/ai/presence/presencePolicy.ts`。所有主动内容都带 `event.source/kind/privacy`，并必须提供目标会话身份 `audience`：
+
+- 只有 `isGroup === false` 且已确认主人身份（`isOwner`、`role=owner` 或 `trustedLocal`）才放行；缺身份、群聊、频道、联系人一律拒绝。
+- 依次检查：隐私边界 → 主动开关关闭 → 关心决策阻断（画像暂停/近期反馈/低频/刚聊过/作息不及）→ 主人明确“别打扰” → 语义情绪需要安静 → 设备专注/锁屏/休眠 → 专注模式 → 安静时段 → 当日上限 → 随机抽样。任一阻断都返回可记录的 `reason`。
+- 主动消息在模型调用前和真正投递前都重新走同一决策；期间设备进入静默、收到主人“别打扰”或会话身份改变都会放弃本轮，不记账、不投递。
+- 环境提示与环境事件共用同一闸门，同样携带 `privacy: owner-private`；`environment.hint` 未传主人私聊身份或处于任何勿扰状态时不返回提示。
+
 ### 调试
 
 - 状态摘要：`node -e "const {loadOrInitPresenceState}=require('./src/services/presence/stateStore'); console.log(loadOrInitPresenceState(Date.now(), 1))"`
@@ -358,3 +367,37 @@ wscat -c "ws://127.0.0.1:9089/ws?token=<builtin-token>"
 
 控制台管理员可向 `POST /api/care/persona-suggestion` 提交 `{"persona":"人格草稿"}`。返回可选的 response、sparse 和 gap，仅供预览，不写入设置。
 向 `POST /api/care` 提交 `{"behavior":{"response":"listen","sparse":true,"gap":45}}` 单独保存三项偏好。response 支持 auto、listen、comfort、advice，gap 为 0 到 180 的整数分钟。保留其他设置和当前关心状态。
+
+## 扩展服务绑定
+
+管理员通过 `GET /api/extensions/inventory` 获取的 `services` 数组按服务键 `key` 排序。每项包含指定提供者 `selected`、实际绑定包 `provider`（无值为 null）、进程状态 `state` 和检查结果 `reasons`。状态包括 unbound、unknown、error、idle、running、stopped。查询不会唤醒进程或验证外部服务。配置不可读时 selected 为 null，并在 reasons 中说明。
+
+### 随包资源
+
+管理员查询 `GET /api/extensions/inventory` 时，每个包的 resources 数组提供 key、kind、title、requires 和 reason。reason 为空表示文件与依赖检查通过。该接口不返回资源文件路径或正文，也不触发导入。
+
+### 导入与管理扩展资源
+
+控制台管理员调用 `POST /api/extensions/resources`。请求 `{"action":"list"}` 获取 rows 和 revision。view 与 template 按副本 id 返回正文，template 仅允许已启用的人格模板。响应禁止缓存。
+
+写操作携带最新 revision。import 传来源 key。enable、disable、update、fresh、copy、remove、edit 传副本 id，edit 另传 text。fresh 另存来源新版本，copy 复制本地内容。写入返回更新后的列表。来源文件、已保存的人格和原生技能不随副本变动。
+
+kind=mcp 的副本正文为标准 MCP JSON（单个服务）。rows 对其附带 summary（仅 host 或命令名与参数个数，不含密钥）；view 把 env、headers 与 URL 查询参数的值显示为 `••••••`，edit 保存时还原保持掩码的字段。启用 MCP 副本必须另传 `allowRun: true`，否则不启动。启用的副本只在运行时以 `import-<副本 UUID>` 合并进 MCP 配置，不写回 mcp.json；启用状态或配置变化时自动重连并刷新已注册工具。原生 mcp.json、副本源文件与停用后的副本内容都保持不变。
+
+kind=memory 的副本正文为标准 JSON `{"category":"background|fictional|shared","content":"..."}`，正文最长 20000 字符。rows 附带 summary（插件背景 / 虚构人格经历 / 真实共同记忆（仅主人私聊））。启用的记忆素材不会写入 memories 表，而是在构建对话记忆段时注入：插件背景与虚构人格经历可用于所有场合，真实共同记忆只在已确认主人私聊时注入，群聊与联系人一律看不到；注入内容带类别提示与来源键、版本、标题，并有条数和总长度上限。删除副本只停止该素材的注入，不改动主人已有记忆或来源文件；来源包移除后副本照常保留。事件、主动行为两类目前仍只保存文本副本。
+
+### 插件设置
+
+管理员通过 `GET /api/extensions/settings` 获取 `{ rows, issues }`。每行对应扩展清单里一个 `settings` 贡献：`packId`、`packName`、`packVersion`、`id`、`title`、`description`、`active`、`fields`（规范化后的字段定义）、`values`（默认值合并当前已保存值）与可能的 `error`。原始 schema 只支持 string/number/integer/boolean（string 可带 enum、textarea/password、长度范围；数字带最小/最大值），不支持的声明在行上给出错误。
+
+保存使用 `POST /api/extensions/settings`，请求 `{"packId": "...", "id": "...", "values": {...}}`。宿主按声明严格校验类型、范围、必填和未知字段，通过后写入扩展根目录 `settings.json`（保留其它包及其它设置项），返回更新后的 `{ rows, issues }`；校验失败返回 400，不写文件。保存后向运行中的扩展进程发送 `settings.changed` 通知（`{settingsId, values}`），下次启动握手的 `host.hello.settings` 也会带上最新值；设置值不会进入扩展清单、日志或模型上下文。
+
+### 语音与 B 站兼容入口
+
+`GET /api/extensions/voices*` 与桌宠 `voice:*` IPC 保留音色库列表/下载/删除/进度兼容形状，但目录与下载逻辑已迁到 `speech.tts` 插件的 `listLibs` / `downloadLib` / `removeLib` / `progress` / `cancelDownload`。流式 TTS 由插件 `streamChunk` / `cancelStream` 提供，宿主侧消费助手按句返回音频块。
+
+内置 `bili_explore` 工具只保留能力声明、主人私聊/群聊权限、总开关/互动开关、闲时活动与宿主记忆/主动通道接线；B 站动作路由与业务校验通过 `bili.explore` 服务的 `execute`、`buildSharePrompt` 完成。
+
+### 组网成员与同步进度
+
+`GET /api/net/state` 的 `members` 提供每台节点的真实 `online`、持久化的 `runtime`、`lastSeenAt`、最后已知 `capabilities`（离线时 `stale: true`，仅展示不路由）以及 `sync`（配置下发期望/已确认版本、应用时间、失败原因、已接收离线补传条数）。叶子侧额外提供 `leafSync`（待补传条数、最近应用配置版本/时间/错误、最近补传确认时间）。配置下发必须由叶子回 `config_ack` 后才算同步完成；离线补传以主机确认入库为进度。`GET /api/net/devices` 与控制台组网页同步展示这些字段。

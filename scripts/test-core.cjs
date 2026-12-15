@@ -6,11 +6,12 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 
 const suites = [
+  'bili-compat',
   'bili-dedup', 'bili-digest', 'biolock-memory', 'conversation-context',
   'device-block', 'digest-dates', 'guest-delivery', 'identity-canonical',
-  'identity-isolation', 'memory-disclosure', 'memory-judge', 'owner-memory', 'tool-refresh', 'mcp-health', 'extension-health', 'node-inspection', 'persona-file',
-  'proactive-idle', 'proactive-runner', 'proactive', 'prompt-voice', 'social',
-  'stale-jobs', 'thinking', 'tool-routing', 'work-report', 'workspace',
+  'identity-isolation', 'memory-disclosure', 'memory-judge', 'memory-materials', 'owner-memory', 'resource-lifecycle', 'tool-refresh', 'mcp-health', 'extension-health', 'extension-protocol', 'extension-settings', 'node-inspection', 'persona-file',
+  'presence-policy', 'proactive-idle', 'proactive-runner', 'proactive', 'prompt-voice', 'social',
+  'stale-jobs', 'thinking', 'tool-routing', 'voice-compat', 'work-report', 'workspace',
 ];
 const root = path.resolve(__dirname, '..');
 const selected = process.argv.length > 2 ? process.argv.slice(2) : suites;
