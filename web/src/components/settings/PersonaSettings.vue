@@ -4,6 +4,8 @@
 import { ref, onMounted } from "vue";
 import { api } from "../../api.js";
 
+import PersonaBehavior from "./PersonaBehavior.vue";
+
 const emit = defineEmits(["saved"]);
 
 const personaInput = ref("");
@@ -70,6 +72,7 @@ onMounted(load);
       <button class="btn" :disabled="saving" @click="save">{{ saving ? "保存中…" : "保存" }}</button>
       <button class="btn btn--ghost" :disabled="saving || !personaInput" @click="restorePreset">恢复默认</button>
     </div>
+    <PersonaBehavior :persona="personaInput" />
   </section>
 </template>
 

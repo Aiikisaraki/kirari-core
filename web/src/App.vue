@@ -10,6 +10,7 @@ import PersonaSettings from "./components/settings/PersonaSettings.vue";
 import ModelSettings from "./components/settings/ModelSettings.vue";
 import SkillSettings from "./components/settings/SkillSettings.vue";
 import KnowledgeSettings from "./components/settings/KnowledgeSettings.vue";
+import ExtensionSettings from "./components/settings/ExtensionSettings.vue";
 import McpSettings from "./components/settings/McpSettings.vue";
 import BotSettings from "./components/settings/BotSettings.vue";
 import SyncSettings from "./components/settings/SyncSettings.vue";
@@ -59,6 +60,7 @@ const SETTINGS_LABELS = {
     model: "大脑",
     skill: "技能",
     knowledge: "知识库",
+    extensions: "扩展管理",
     mcp: "工具服务",
     bot: "机器人",
     sync: "组网",
@@ -334,6 +336,7 @@ onMounted(() => {
             />
             <SkillSettings v-else-if="settingsPage === 'skill'" @saved="flashSaved('技能已保存')" />
             <KnowledgeSettings v-else-if="settingsPage === 'knowledge'" @saved="flashSaved('知识库已保存')" />
+            <ExtensionSettings v-else-if="settingsPage === 'extensions'" @changed="loadInstalledServices" />
             <McpSettings v-else-if="settingsPage === 'mcp'" @saved="flashSaved('工具服务已保存')" />
             <BotSettings
               v-else-if="settingsPage === 'bot'"

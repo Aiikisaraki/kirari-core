@@ -330,6 +330,7 @@ function setupWebSocket(server, options = {}) {
                         reply.bubbles[i],
                     );
                 }
+                if (ws.trustedLocal && reply.bubbles.length) require("../reviewCare").schedule(sessionId, ws.authUid);
                 console.log(`[WS-PERF] saveMessage(assistant) 完成 @${Date.now()}`);
 
                 // 在场感：她的话也是她经历的一部分 —— 按回复做一次评价，写回 mood。

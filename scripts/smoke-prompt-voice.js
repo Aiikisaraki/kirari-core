@@ -116,7 +116,7 @@ check('事实约束在声音层之后', built.indexOf('在回答涉及具体事�
 check('JSON 契约在最后', built.lastIndexOf('请只输出一个 JSON 对象') > built.indexOf('在回答涉及具体事实的问题时'));
 check('基座里不再有旧的硬上限', built.indexOf('不超过 50 字') < 0 && built.indexOf('不要反问') < 0);
 const customBuilt = promptBuilder.buildBasePrompt(custom);
-check('自定义人格走同一个基座', customBuilt.indexOf(custom) >= 0 && customBuilt.indexOf('【说话方式') >= 0);
+check('自定义人格保留本人设定和事实约束并跳过默认话术', customBuilt.includes(custom) && !customBuilt.includes('【说话方式') && customBuilt.includes('在回答涉及具体事实的问题时'));
 
 // ── 8. 场合层与在场感：不再把长度压死 ──────────────────────────────────
 section('场合层与在场感：不再压长度');

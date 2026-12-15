@@ -2,7 +2,7 @@
 // 人格基座 + 各分支 system 提示模板 + 请求超时判定 + 对话历史归一化。
 // 所有分支 prompt 都由「人格基座」派生，保证无论选哪个模型、走哪条分支，人格锚点一致、不漂移。
 
-const { DEFAULT_PERSONA, buildPersonaBlock } = require('./persona');
+const { DEFAULT_PERSONA, buildPersonaBlock, normalizePersona } = require('./persona');
 const { VOICE_RULES } = require('./style');
 
 // 启动 / 打开聊天窗口时主进程直接推送的问候语。它本身不写入记忆，
@@ -48,11 +48,9 @@ const JSON_OUTPUT_CONTRACT = `请只输出一个 JSON 对象（不要包含任�
 // 根据「用户自定义人格（优先）或预设人格」构建系统提示基座。persona 为空/缺省回退 DEFAULT_PERSONA。
 // 无论前端切换哪个模型、走哪条分支，人格锚点都保持不变，不会发生人格偏移。
 function buildBasePrompt(persona) {
-  // 分层顺序固定：身份层（人格 + 优先级声明）→ 声音层（倾向）→ 事实约束 → JSON 契约。
-  // 身份层排第一是为了让模型先建立「她是谁」，声音层紧跟其后给倾向；
-  // 结尾再补一次 buildPersonaEcho（在 conversationService 里追加），防止中间上千字的
-  // 准则与清单把人格稀释掉。
-  return buildPersonaBlock(persona) + '\n\n' + VOICE_RULES + '\n\n' + GROUNDING_RULES + '\n\n' + JSON_OUTPUT_CONTRACT;
+  const layers = [buildPersonaBlock(persona)];
+  if (!normalizePersona(persona)) layers.push(VOICE_RULES);
+  return [...layers, GROUNDING_RULES, JSON_OUTPUT_CONTRACT].join('\n\n');
 }
 // 由人格基座派生四条分支 system 提示（与 getReply 内原定义逐字一致）：
 //  - withTools：非 direct 工具（如搜索）命中时，把工具结果注入，让模型用口语回答

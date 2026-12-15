@@ -279,6 +279,14 @@ async function main() {
   check('模型认定"在说她本人"时返回 subjectKind=kirari',
     r7.subjectKind === 'kirari', `subjectKind=${r7.subjectKind}`);
 
+  const fs = require('node:fs');
+  const root = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'kirari-persona-'));
+  try {
+    await verifyPersonaBehavior(root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
   console.log(`\n${failures === 0 ? '✅ 全部通过' : `❌ ${failures} 项失败`}（共 ${checks} 项检查）\n`);
   process.exit(failures === 0 ? 0 : 1);
 }
@@ -287,3 +295,21 @@ main().catch((e) => {
   console.error('测试异常：', e);
   process.exit(1);
 });
+
+async function verifyPersonaBehavior(root) {
+    const assert = require('node:assert/strict');
+    const { Care } = require('../src/care');
+    const { suggestPersonaBehavior } = require('../src/ai/memoryJudge');
+    const care = new Care(root);
+    const model = content => ({ openai: { chat: { completions: { create: async () => ({ choices: [{ message: { content } }] }) } } } });
+    const draft = await suggestPersonaBehavior(model('{"response":"listen","sparse":true,"gap":45,"events":false}'), '倾听');
+    assert.deepEqual(draft, { response: 'listen', sparse: true, gap: 45 });
+    const prior = { ...care.read(), mood: 'quiet', moodAt: Date.now() };
+    care.write(prior);
+    care.saveBehavior({ ...draft, response: 'comfort' });
+    const saved = care.read();
+    assert.deepEqual(saved, { ...prior, ...draft, response: 'comfort', edited: saved.edited });
+    assert.throws(() => care.saveBehavior({ ...draft, gap: 181 }));
+    await assert.rejects(suggestPersonaBehavior(model('invalid'), '倾听'));
+    assert.deepEqual(care.read(), saved);
+}

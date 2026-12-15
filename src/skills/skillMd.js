@@ -20,13 +20,25 @@ const SKILLS_JSON = paths.skillsJson;
 let cache = null; // { parsed: ParsedSkill[] }，配置变更时由 invalidate() 清空
 
 /** 扫描 <dataDir>/skills/*\/SKILL.md，解析为 ParsedSkill[]（失败只 warn 跳过）。 */
-function scanSkillMd() {
+function inspectSkills() {
+    const issues = [];
+    const parsed = scanSkillMd(issues);
+    const names = new Set();
+    for (const skill of parsed) {
+        const name = skill.meta.name;
+        if (names.has(name)) issues.push(JSON.stringify(name) + " 技能同名，请检查目录和配置");
+        names.add(name);
+    }
+    return ["磁盘可解析技能 " + parsed.length + " 个", ...issues];
+}
+
+function scanSkillMd(issues = []) {
   const parsed = [];
   if (fs.existsSync(SKILLS_ROOT)) {
     let entries = [];
     try {
       entries = fs.readdirSync(SKILLS_ROOT, { withFileTypes: true });
-    } catch { /* ignore */ }
+    } catch { issues.push("技能目录读取失败，请检查访问权限"); }
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
       const file = path.join(SKILLS_ROOT, ent.name, 'SKILL.md');
@@ -36,6 +48,7 @@ function scanSkillMd() {
         // description、以目录名当技能名；传入后这类技能也能直接用。
         parsed.push(parseSkillMarkdown(fs.readFileSync(file, 'utf8'), file, ent.name));
       } catch (e) {
+        issues.push(JSON.stringify(ent.name) + " 的 SKILL.md 解析失败，请检查文件和头部字段");
         console.warn(`[skillMd] 解析失败（跳过）：${file} — ${e instanceof Error ? e.message : String(e)}`);
       }
     }
@@ -44,17 +57,38 @@ function scanSkillMd() {
   if (fs.existsSync(SKILLS_JSON)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(SKILLS_JSON, 'utf8'));
+      if (!Array.isArray(cfg.skills)) issues.push("skills.json 缺少 skills 数组");
       for (const s of Array.isArray(cfg.skills) ? cfg.skills : []) {
-        if (s.enabled === false || !s.prompt || !String(s.prompt).trim()) continue;
+        if (!s || typeof s !== "object") {
+          issues.push("技能配置项格式错误");
+          continue;
+        }
+        const label = JSON.stringify(String(s.name || s.id || "skill").slice(0, 64));
+        if (s.enabled === false) {
+          issues.push(label + " 已停用");
+          continue;
+        }
+        if (Array.isArray(s.tools)) {
+          let valid = 0;
+          for (const tool of s.tools) {
+            const exec = tool?.exec;
+            if (tool?.name && (exec?.kind === "echo" || (exec?.kind === "http" && /^https?:\/\//i.test(exec.url)))) valid++;
+          }
+          issues.push(label + " 工具配置 " + valid + "/" + s.tools.length +
+            (valid < s.tools.length ? "，请检查工具名、执行方式和 HTTP 地址" : ""));
+        } else if (!String(s.prompt || "").trim()) {
+          issues.push(label + " 缺少提示词或工具定义");
+        }
+        if (!s.prompt || !String(s.prompt).trim()) continue;
         const name = String(s.name || s.id || 'skill').slice(0, 64);
         const description = String(s.description || '').slice(0, 200) || name;
         // 用 SKILL.md 语法包一层，交给共享包统一解析，保持单一解析路径。
         const md = `---\nname: ${name}\ndescription: ${description.replace(/\n/g, ' ')}\n---\n${s.prompt}`;
         try {
           parsed.push(parseSkillMarkdown(md, `skills.json:${name}`));
-        } catch { /* 单个坏技能跳过 */ }
+        } catch { issues.push(JSON.stringify(name) + " 的提示词解析失败"); }
       }
-    } catch { /* skills.json 损坏则忽略 */ }
+    } catch { issues.push("skills.json 读取失败，请检查 JSON 格式"); }
   }
   return parsed;
 }
@@ -95,6 +129,7 @@ function hasSkill(name) {
 }
 
 module.exports = {
+  inspectSkills,
   SKILLS_ROOT,
   getSkills,
   invalidate,

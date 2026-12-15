@@ -43,6 +43,7 @@ module.exports = {
     }
     const session = await module.exports.initSession(sessionId);
     session.push({
+      timestamp: Date.now(),
       role,
       content,
       emotion: extras && typeof extras.emotion === 'string' && extras.emotion.trim() ? extras.emotion.trim() : null,
@@ -62,7 +63,7 @@ module.exports = {
       content: m.content,
       emotion: m.emotion || null,
       images: Array.isArray(m.images) ? m.images : [],
-      timestamp: Date.now(),
+      timestamp: m.timestamp,
     }));
   },
 
@@ -139,6 +140,7 @@ function memoryDaoForwarding() {
     'listMemories',
     'listMemoriesAbout',
     'findMemoryByContent',
+    'changeOwnerMemory',
     'updateMemory',
     'deleteMemory',
     'deleteMemoriesBySubject',

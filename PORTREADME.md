@@ -353,3 +353,8 @@ wscat -c "ws://127.0.0.1:9089/ws?token=<builtin-token>"
 
 - 状态摘要：`node -e "const {loadOrInitPresenceState}=require('./src/services/presence/stateStore'); console.log(loadOrInitPresenceState(Date.now(), 1))"`
 - 控制台 API（规划中）：`GET /api/presence/status` 将返回 `summarizePresence()` 的一行摘要与今日开口次数。
+
+## 人格行为偏好
+
+控制台管理员可向 `POST /api/care/persona-suggestion` 提交 `{"persona":"人格草稿"}`。返回可选的 response、sparse 和 gap，仅供预览，不写入设置。
+向 `POST /api/care` 提交 `{"behavior":{"response":"listen","sparse":true,"gap":45}}` 单独保存三项偏好。response 支持 auto、listen、comfort、advice，gap 为 0 到 180 的整数分钟。保留其他设置和当前关心状态。

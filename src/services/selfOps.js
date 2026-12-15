@@ -24,7 +24,7 @@ const { paths } = require('../dataDir');
 function taskStore() { return require('../session/taskStore').taskStore; }
 function jobStore() { return require('../session/jobStore').jobStore; }
 
-const TOPICS = ['readme', "nodes", 'capabilities', 'settings', 'models', 'tasks', 'reminders', 'thinking', 'diagnose', 'logs', 'audit'];
+const TOPICS = ["environment", "extensions", 'readme', "nodes", 'capabilities', 'settings', 'models', 'tasks', 'reminders', 'thinking', 'diagnose', 'logs', 'audit'];
 
 function friendlyTime(ms) {
     if (typeof ms !== 'number' || !Number.isFinite(ms)) return '（无）';
@@ -291,8 +291,18 @@ function inspectNodes(ctx) {
     };
     const query = String(ctx.node ?? "").trim();
     if (query === "@local") {
-        const tools = capabilities.listTools(ctx.capScope || "local::anon");
-        return render("本机 Core已注册工具", tools.map((tool) => tool.function.name).sort());
+        const tools = capabilities.inventory(ctx.capScope || "local::anon");
+        return render("本机工具目录，授权以调用时检查为准", tools.map(tool => {
+            const provider = tool.providerId ? " " + JSON.stringify(tool.providerId.slice(0, 64)) : "";
+            const state = tool.state === "registered" ? "已注册" : "执行器缺失";
+            const label = tool.name + " [" + tool.source + provider + " / " + tool.scope + "] " + state;
+            if (!tool.attempts) return label + "，尚无调用记录";
+            const reasons = { timeout: "超时", denied: "权限拒绝", execution: "执行报错", connection: "连接失败", missing_executor: "执行器缺失" };
+            const outcome = tool.failure ? reasons[tool.failure] : "成功";
+            const rate = Math.round(100 * (tool.successes ?? 0) / tool.attempts);
+            return label + "，成功 " + tool.successes + "/" + tool.attempts + "（" + rate + "%），最近" +
+                outcome + " " + new Date(tool.lastCompletedAt).toISOString();
+        }).sort());
     }
     const devices = require("./toolRouting").listDevices();
     const summary = (device) => {
@@ -318,6 +328,75 @@ function inspectNodes(ctx) {
     if (!device.online || !Array.isArray(tools)) return summary(device);
     const names = tools.map(t => JSON.stringify(String(t?.name ?? "").slice(0, 128))).sort();
     return render(summary(device), names);
+}
+
+// 仅比较同一宿主内主人上次查询的快照，不跨设备或会话写入记忆。
+const previousExtensions = new WeakMap();
+async function capabilityOverview(ctx) {
+    const lines = ["本机能力概览（Core）。注册不代表已授权或调用成功。"];
+    try {
+        const tools = capabilities.inventory(ctx.capScope || "local::anon");
+        const sources = [...new Set(tools.map(tool => tool.source))].sort();
+        const counts = sources.map(source => source + " " + tools.filter(tool => tool.source === source).length);
+        lines.push("本机工具 " + tools.length + " 项（" + (counts.join("，") || "无") + "），未就绪 " +
+            tools.filter(tool => tool.state !== "registered").length + " 项，最近一次调用失败 " +
+            tools.filter(tool => tool.failure).length + " 项。详情查 nodes 的 @local。");
+    } catch { lines.push("本机工具状态未知。"); }
+    try {
+        const devices = require("./toolRouting").listDevices();
+        const online = devices.filter(device => device.online);
+        lines.push("叶子节点在线 " + online.length + "/" + devices.length + "，其中 " +
+            online.filter(device => !device.caps).length + " 个尚未上报能力。远程工具查 nodes。");
+    } catch { lines.push("节点状态未知。"); }
+    try { lines.push(require("../environment").environment.describe()); } catch { lines.push("环境状态未知。"); }
+    try {
+        const host = require("../extensions/host").getExtensionHost();
+        if (!host) lines.push("扩展宿主尚未就绪。");
+        else {
+            const { packs } = await host.inventory();
+            const states = [...new Set(packs.map(pack => pack.state))].sort();
+            lines.push("扩展 " + packs.length + " 个。" +
+                states.map(state => state + " " + packs.filter(pack => pack.state === state).length).join("，") +
+                " 详情查 extensions。");
+        }
+    } catch { lines.push("扩展状态未知。"); }
+    return lines.join("\n");
+}
+
+async function readForTool(topic, ctx = {}) {
+    const key = String(topic).toLowerCase();
+    if (!["extensions", "environment", "capabilities"].includes(key)) return read(topic, ctx);
+    const privateOwner = roleOf(ctx) === "owner" && !ctx.isGroup && ctx.isOwner !== false &&
+        (ctx.isOwner === true || ctx.trustedLocal === true) && !groupGate("extensions", ctx);
+    if (key === "capabilities") {
+        const descriptions = read(topic, ctx);
+        return privateOwner ? (await capabilityOverview(ctx)) + "\n" + descriptions : descriptions;
+    }
+    if (!privateOwner) return "扩展和环境详情仅限主人私聊查看。";
+    if (String(topic).toLowerCase() === "environment") return require("../environment").environment.describe();
+    const host = require("../extensions/host").getExtensionHost();
+    if (!host) return "扩展宿主尚未就绪，无法确认当前能力。";
+    const { packs } = await host.inventory();
+    const previous = previousExtensions.get(host);
+    const current = new Map();
+    const lines = ["本机扩展实时检查。声明不等于可直接调用的工具，运行状态不保证外部服务可用。"];
+    for (const pack of packs) {
+        const state = pack.state === "休眠" ? "休眠（调用时唤醒）" : pack.state;
+        const before = previous?.get(pack.id);
+        const change = !previous ? "" : !before ? "（新发现）" :
+            before === state ? "" : "（上次：" + before + "）";
+        current.set(pack.id, state);
+        const keys = pack.keys.filter(key => /^(service|capability)\/[a-z0-9._-]+$/.test(key));
+        lines.push(JSON.stringify(pack.id) + " " + state + change +
+            (keys.length ? " 声明 " + keys.join("、") : "") +
+            (pack.reasons.length ? " 启动检查 " + JSON.stringify(pack.reasons) : ""));
+    }
+    if (previous) for (const id of previous.keys()) {
+        if (!current.has(id)) lines.push(JSON.stringify(id) + " 本次扫描未发现");
+    }
+    previousExtensions.set(host, current);
+    if (!packs.length) lines.push("当前未发现已安装的扩展包。");
+    return lines.join("\n");
 }
 
 function read(topic, ctx = {}) {
@@ -435,7 +514,28 @@ function read(topic, ctx = {}) {
             try { modelConfigFile.getAgentProfile(); } catch (e) { prof = `⚠ ${e.message}`; }
             checks.push(`工具循环参数(agentProfile)：${prof}`);
             const capCount = capabilities.listTools(ctx.capScope || 'local::anon').length;
-            checks.push(`能力注册表：${capCount} 个工具可用${capCount ? '' : '（⚠ 空）'}`);
+            checks.push("能力注册表已登记 " + capCount + " 个工具");
+            if (roleOf(ctx) === "owner" && !ctx.isGroup && ctx.isOwner !== false &&
+                (ctx.isOwner === true || ctx.trustedLocal === true)) {
+                const skills = require("../skills/skillMd").inspectSkills();
+                checks.push(...skills);
+                const host = require("../extensions/host").getExtensionHost();
+                if (host) {
+                    const packs = host.status();
+                    checks.push("扩展宿主记录 " + packs.length + " 个包", ...host.startupIssues.map((issue) => "历史启动记录（当前状态请查 extensions）：" + issue));
+                    for (const pack of packs) {
+                        const state = pack.error ? "运行异常，请检查宿主日志" : pack.running ? "运行中" : pack.idle ? "空闲休眠，调用时唤醒" : "当前未运行";
+                        checks.push(JSON.stringify(pack.packId) + " " + state);
+                    }
+                } else {
+                    checks.push("扩展宿主尚未就绪");
+                }
+                const health = require("../mcp/mcpManager").discoveryHealth();
+                checks.push("本机 MCP 最近一次工具发现记录，共 " + health.length + " 个服务");
+                for (const [id, state] of health) {
+                    checks.push(JSON.stringify(String(id).slice(0, 64)) + " " + state);
+                }
+            }
             checks.push(`思考模式：${modelConfigFile.getThinking()}`);
             checks.push(`审计日志：${fs.existsSync(policy.AUDIT_FILE) ? '存在' : '尚无记录'}`);
             checks.push(`数据目录：${paths.database}`);
@@ -700,4 +800,4 @@ function manage(action, args = {}, ctx = {}) {
     }
 }
 
-module.exports = { TOPICS, MANAGE_ACTIONS, buildManifest, read, update, manage, roleOf, trustedLocalCtx };
+module.exports = { TOPICS, MANAGE_ACTIONS, buildManifest, read, readForTool, update, manage, roleOf, trustedLocalCtx };

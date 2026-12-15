@@ -13,6 +13,35 @@ async function read(node, ctx = {}, page = 1) {
 }
 
 async function run() {
+    caps.inventory('test');
+    const values = [{ ok: false, code: 'FORBIDDEN' }, 'error: private-message', 'ok'];
+    caps.registerGlobal([{ name: 'usage_test', execute: () => values.shift() }]);
+    const usage = () => caps.inventory('test').find(t => t.name === 'usage_test');
+    const invoke = () => caps.dispatch('test', 'usage_test', { note: 'private-input' });
+    assert.equal((await invoke()).isError, false);
+    assert.equal(usage().failure, 'denied');
+    assert.equal((await invoke()).isError, false);
+    assert.doesNotMatch(JSON.stringify(usage()), /private/);
+    assert.equal((await invoke()).isError, false);
+    assert.equal(usage().successes, 1);
+    assert.equal(usage().attempts, 3);
+    assert.equal(usage().failure, undefined);
+    assert.match(await read('@local'), /1\/3/);
+    caps.registerGlobal(['self_read', 'demo'].map(name => ({
+        name, provider: { source: 'skill', providerId: 'test-provider' }, execute: () => 'shadow',
+    })));
+    assert.match(await read('@local'), /test-provider/);
+    assert.equal(caps.inventory('test').find(t => t.name === 'self_read').source, 'builtin');
+    const overview = async ctx => (await caps.dispatch('test', 'self_read', { topic: 'capabilities' }, ctx)).content;
+    assert.match(await overview({ isOwner: true }), /叶子节点在线 1\/2/);
+    assert.match(await overview({ isOwner: true }), /skill 1/);
+    for (const ctx of [{ isOwner: false }, { role: 'owner' }, { isOwner: true, isGroup: true }]) {
+        assert.doesNotMatch(await overview(ctx), /本机能力概览/);
+    }
+    const original = routing.listDevices;
+    routing.listDevices = () => { throw new Error('private'); };
+    assert.match(await overview({ isOwner: true }), /节点状态未知/);
+    routing.listDevices = original;
     assert.match(await read('leaf', {}, 2), /demo30/);
     assert.match(await read('studio'), /重复/);
     assert.doesNotMatch(await read('other'), /demo00/);

@@ -74,7 +74,7 @@ async function loadOwnerLocalTurns(input, loadRecentTurns) {
   const turns = await loadRecentTurns(sessionId, limit);
   return (Array.isArray(turns) ? turns : [])
     .filter((m) => m && ["user", "assistant", "tool"].includes(m.role))
-    .map((m) => ({ role: m.role, content: m.content }));
+    .map((m) => ({ role: m.role, content: m.content, ...(Number.isFinite(m.timestamp) ? { at: m.timestamp } : {}) }));
 }
 
 function withConversationContext(legacy, conversationContext) {

@@ -78,7 +78,9 @@ class McpConnection {
                         // 可能是裸 JSON，也可能是 SSE（event: message\ndata: {...}）
                         const json = extractJson(data);
                         if (!json) return reject(new Error(`MCP 响应无法解析（HTTP ${res.statusCode}）`));
-                        resolve(json);
+                        if (res.statusCode >= 400) return reject(new Error("HTTP " + res.statusCode));
+                        if (json.error) return reject(new Error("MCP RPC error"));
+                        resolve(json.result ?? json);
                     });
                 },
             );
@@ -109,6 +111,12 @@ class McpConnection {
         this.proc.stderr.on('data', () => {
             /* MCP server 的 stderr 日志对调用方无意义，吞掉避免刷屏 */
         });
+        const failed = (error) => {
+            for (const pending of this.pending.values()) pending.reject(error);
+            this.pending.clear();
+        };
+        this.proc.on('error', failed);
+        this.proc.stdin.on('error', failed);
         this.proc.on('exit', (code) => {
             this.proc = null;
             this.initialized = false;
@@ -203,7 +211,8 @@ class McpConnection {
     async listTools() {
         await this.connect();
         const res = await this.rpc('tools/list', {}, 10000);
-        this.tools = Array.isArray(res?.tools) ? res.tools : [];
+        if (!Array.isArray(res?.tools)) throw new Error("MCP invalid tools");
+        this.tools = res.tools;
         return this.tools;
     }
 
@@ -266,27 +275,45 @@ class McpManager {
     constructor() {
         /** @type {Map<string, McpConnection>} */
         this.conns = new Map();
+        this.health = new Map();
+        this.byServer = new Map();
     }
 
     /** 按配置整表重建连接（配置变了就重连，与 setLocalTools 的整体覆盖语义一致）。 */
     applyConfig(servers) {
         for (const [, c] of this.conns) c.close();
         this.conns.clear();
+        this.health.clear();
+        this.byServer.clear();
         for (const s of Array.isArray(servers) ? servers : []) {
-            if (!s || s.enabled === false) continue;
+            if (!s) continue;
+            this.health.set(s.id, s.enabled === false ? "已停用" : "正在发现工具");
+            if (s.enabled === false) continue;
             this.conns.set(s.id, new McpConnection(s));
         }
     }
 
     /** 拉起所有 server 的工具清单，转成内核可注册的本地工具。失败不致命。 */
-    async collectTools() {
-        const out = [];
-        for (const [id, conn] of this.conns) {
+    async collectTools(target) {
+        if (target !== undefined) {
+            const old = this.conns.get(target);
+            if (!old) throw new Error("MCP server unavailable");
+            old.close();
+            this.conns.set(target, new McpConnection(old.cfg));
+            this.health.set(target, "正在发现工具");
+        }
+        for (const [id, conn] of [...this.conns]) {
+            if (target !== undefined && id !== target) continue;
+            const out = [];
             try {
                 const tools = await conn.listTools();
+                if (this.conns.get(id) !== conn) continue;
+                const count = tools.filter(t => t?.name).length;
+                this.health.set(id, count ? "发现工具 " + count + " 个" : "工具清单为空，请检查服务端工具配置");
                 for (const t of tools) {
                     if (!t?.name) continue;
                     out.push({
+                        provider: { source: "mcp", providerId: id },
                         name: `mcp__${id}__${t.name}`,
                         description: `[MCP ${conn.cfg.name || id}] ${t.description || t.name}`,
                         parameters: t.inputSchema || { type: 'object', properties: {} },
@@ -294,10 +321,17 @@ class McpManager {
                     });
                 }
             } catch (e) {
-                console.warn(`[mcp] server ${id} 连接失败（已跳过）:`, e?.message || e);
+                if (this.conns.get(id) !== conn) continue;
+                const reason = /超时|timeout/i.test(e?.message) ? "请求超时，请检查服务响应" :
+                    /HTTP (401|403)/.test(e?.message) ? "认证失败，请检查授权" :
+                    conn.cfg.transport === "stdio" ? "进程通信失败，请检查命令及运行环境" : "工具发现失败，请检查地址及服务响应";
+                this.health.set(id, reason);
+                console.warn("[mcp] server", id, reason);
+                out.length = 0;
             }
+            this.byServer.set(id, out);
         }
-        return out;
+        return [...this.byServer.values()].flat();
     }
 
     closeAll() {

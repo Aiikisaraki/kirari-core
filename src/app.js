@@ -137,7 +137,7 @@ function createServer() {
             extensionHost
                 .startAll()
                 .then((list) => {
-                    if (!list.length) console.log("[ext] 未安装扩展包");
+                    if (!list.length) console.log("[ext] 暂无已启动的扩展包");
                 })
                 .catch((e) => console.warn("[ext] 扩展扫描失败（已忽略）:", e?.message || e));
             // B站生物钟：按作息自己醒来刷 B站（需 enabled + autoBrowse 双开；默认不动）
@@ -171,8 +171,29 @@ function createServer() {
             const parentSessionId = ownerLocal ? localSessionId : undefined;
             const scene = { kind: ownerLocal ? "local" : "background", isOwner: ownerLocal };
             const recentTurns = await loadOwnerLocalTurns({
-                sessionId: localSessionId, localSessionId, scene, limit: 6,
-            }, (id, limit) => sessionManager.getRecentMessages(id, limit));
+                sessionId: localSessionId, localSessionId, scene: { ...scene, trustedLocal: ownerLocal, chatType: "local" }, ownerLocalSession: ownerLocal, limit: 6,
+            }, (id, limit) => sessionManager.getSessionMessages(id, limit));
+            const { environment } = require("./environment");
+            const care = new (require("./care").Care)(kirariHomeDir);
+            const loadHistory = (limit) => ownerLocal ? sessionManager.getSessionMessages(localSessionId, limit) : Promise.resolve([]);
+            const history = await loadHistory(500);
+            const ownerProfile = ownerLocal
+                ? await require("./services/memory").ownerProfile()
+                : [];
+            const decision = care.decide(history, Date.now(), ownerProfile);
+            if (decision.blocked) return false;
+            const signal = environment.ownerSignal(history.map(row => ({ role: row.role, at: row.timestamp, content: row.content })));
+            if (signal === "quiet") return false;
+            const analysis = require("./ai/analysisModel").analysisModel(decision.state.analysisModel, uid) || ctx;
+            const mood = decision.state.gentle && decision.state.semanticMood
+                ? decision.cachedMood || await require("./ai/memoryJudge").judgeMood(analysis, history) : "";
+            if (mood === "quiet") return false;
+            const tone = decision.state.gentle && (mood === "gentle" || (mood !== "resolved" && signal === "gentle")) ? "\n主人近期可能有压力。尊重原话，语气轻一些，不追问、不诊断，允许保持安静。" : "";
+            const inferred = tone ? "" : await decision.infer(
+                evidence => require("./ai/memoryJudge").judgeFollowUp(analysis, evidence),
+                require("./services/memory").isSensitive,
+            );
+            const extensionHint = !inferred && decision.state.events && !decision.prompt && !tone && ownerLocal ? environment.hint(recentTurns) : undefined;
             const occurredAt = Date.now();
             const conversationContext = buildConversationContext({
                 sessionId: "presence:" + String(uid),
@@ -189,7 +210,7 @@ function createServer() {
                     ...conversationContext,
                     messages: [{
                         role: "system",
-                        content: (getBasePersona() || "") + "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。\n不要 JSON、不要引号、不要解释、不要提到任何机制或状态。",
+                        content: require("./services/reply/persona").buildPersonaBlock(getBasePersona()) + require("./services/reply/charter").buildCharter() + "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。\n不要 JSON、不要引号、不要解释、不要提到内部机制。" + tone + inferred + decision.style + decision.prompt + (extensionHint?.prompt || ""),
                     }],
                 },
                 profile,
@@ -201,6 +222,7 @@ function createServer() {
                     temperature: 0.9,
                 }),
             });
+            if (extensionHint && !extensionHint.consume()) return false;
             const text = (completion.choices?.[0]?.message?.content || "").trim();
             if (!text || /^SKIP$/i.test(text)) {
                 console.log("[presence] 她决定这轮不说话（SKIP）uid=" + uid);
@@ -215,8 +237,9 @@ function createServer() {
                 console.warn("[presence] 查不到本机主人，这轮搭话放弃");
                 return false;
             }
-            const sent = botManager.pushToOwnerPrivate(ownerKey, speech);
-            return !!sent;
+            const fresh = await loadHistory(6);
+            if (ownerLocal && localSession.currentSessionIdSync() !== localSessionId) return false;
+            return await decision.deliver(fresh, () => botManager.pushToOwnerPrivate(ownerKey, speech, { waitForAdapter: true }));
         } catch (e) {
             console.warn("[presence] 主动搭话生成失败:", e?.message || e);
             return false;

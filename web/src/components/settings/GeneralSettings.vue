@@ -1,4 +1,5 @@
 <script setup>
+import CareSettings from "./CareSettings.vue";
 // 通用设置：助手备注名。
 // 排除项：开机自动启动（那是桌宠本体独有的，核心版是服务，交给系统服务/容器管）。
 //
@@ -81,4 +82,5 @@ async function save() {
       <button class="btn" :disabled="saving" @click="save">{{ saving ? "保存中…" : "保存" }}</button>
     </div>
   </section>
+  <CareSettings />
 </template>

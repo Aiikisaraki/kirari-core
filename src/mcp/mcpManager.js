@@ -129,6 +129,50 @@ function writeSkills(skills) {
 const manager = new McpManager();
 let refreshTimer = null;
 let revision = 0;
+const checking = new Set();
+
+function publishTools(mcpTools) {
+    // 技能工具：prompt 型不进工具表（走 system 指令），只有 tools 型才注册
+    const skills = readSkills();
+    const skillTools = [];
+    for (const s of skills) {
+        if (s.enabled === false || !Array.isArray(s.tools)) continue;
+        for (const t of s.tools) {
+            if (!t || typeof t.name !== 'string' || !t.name.trim()) continue;
+            skillTools.push({
+                provider: { source: "skill", providerId: s.id },
+                name: `skill__${s.id}__${t.name}`,
+                description: `[技能 ${s.name}] ${t.description || t.name}`,
+                parameters: t.parameters || { type: 'object', properties: {} },
+                execute: async (args) => runSkillTool(t, args),
+            });
+        }
+    }
+
+    // 阶段 D：MCP/技能工具注册进统一能力注册表（scope=global，所有客户端可见），
+    // 走统一的超时 + 截断流水线。保留 setLocalTools 兼容旧调用方（preflight 直调）。
+    setLocalTools([...mcpTools, ...skillTools]);
+    const capabilities = require('../capabilities/registry');
+    const total = capabilities.replaceManagedTools([...mcpTools, ...skillTools]);
+    toolsChanged?.();
+    console.log(`[mcp] 已注册本地工具 ${total} 个（MCP ${mcpTools.length} + 技能 ${skillTools.length}）`);
+    return { total, mcp: mcpTools.length, skill: skillTools.length };
+}
+
+async function recheckServer(id) {
+    if (waiting.length || checking.has(id)) return "工具清单正在刷新，请稍后查看诊断。";
+    if (!manager.conns.has(id)) return manager.health.has(id) ? "该服务已停用。" : "未找到该服务 ID。";
+    const current = revision;
+    checking.add(id);
+    try {
+        const tools = await manager.collectTools(id);
+        if (current !== revision) return "配置已变更，请查看最新诊断。";
+        publishTools(tools);
+        return manager.health.get(id);
+    } finally {
+        checking.delete(id);
+    }
+}
 let toolsChanged;
 const waiting = [];
 
@@ -149,30 +193,7 @@ async function refreshTools({ immediate = false } = {}) {
         const mcpTools = await manager.collectTools();
         if (current !== revision) return;
 
-        // 技能工具：prompt 型不进工具表（走 system 指令），只有 tools 型才注册
-        const skills = readSkills();
-        const skillTools = [];
-        for (const s of skills) {
-            if (s.enabled === false || !Array.isArray(s.tools)) continue;
-            for (const t of s.tools) {
-                if (!t || typeof t.name !== 'string' || !t.name.trim()) continue;
-                skillTools.push({
-                    name: `skill__${s.id}__${t.name}`,
-                    description: `[技能 ${s.name}] ${t.description || t.name}`,
-                    parameters: t.parameters || { type: 'object', properties: {} },
-                    execute: async (args) => runSkillTool(t, args),
-                });
-            }
-        }
-
-        // 阶段 D：MCP/技能工具注册进统一能力注册表（scope=global，所有客户端可见），
-        // 走统一的超时 + 截断流水线。保留 setLocalTools 兼容旧调用方（preflight 直调）。
-        setLocalTools([...mcpTools, ...skillTools]);
-        const capabilities = require('../capabilities/registry');
-        const total = capabilities.registerGlobal([...mcpTools, ...skillTools]);
-        toolsChanged?.();
-        console.log(`[mcp] 已注册本地工具 ${total} 个（MCP ${mcpTools.length} + 技能 ${skillTools.length}）`);
-        return { total, mcp: mcpTools.length, skill: skillTools.length };
+        return publishTools(mcpTools);
     };
     const result = new Promise((resolve, reject) => waiting.push({ resolve, reject }));
     async function flush() {
@@ -218,7 +239,9 @@ async function probeServer(cfg) {
 }
 
 module.exports = {
+    recheckServer,
     onToolsChanged,
+    discoveryHealth: () => [...manager.health.entries()],
     readMcpServers,
     writeMcpServers,
     migrateLegacyMcp,

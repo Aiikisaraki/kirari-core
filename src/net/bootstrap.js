@@ -263,14 +263,10 @@ function reportLocalToolCaps() {
   const manager = getManager();
   if (!manager || typeof manager.reportToolCaps !== "function") return false;
   try {
-    const mcp = require("../mcp/mcpManager");
-    const names = [...mcp.getLocalToolNames()];
-    const toolNames = names.flatMap(name => {
-      const match = /^(mcp|skill)__(.+?)__.+$/.exec(name);
-      if (!match) return [];
-      const source = match[1] === "mcp" ? "mcp" : "skill";
-      return [{ name, source, owner: match[2] }];
-    });
+    const catalog = require("../capabilities/registry").inventory("net:remote");
+    const toolNames = catalog
+      .filter(t => (t.source === "mcp" || t.source === "skill") && t.providerId)
+      .map(t => ({ name: t.name, source: t.source, owner: t.providerId }));
     return manager.reportToolCaps({
       environment: [],
       mcpServers: [...new Set(toolNames.filter(t => t.source === "mcp").map(t => t.owner))],
@@ -408,6 +404,7 @@ async function start() {
     // 叶子接上主机后把「本机有哪些工具」报一次（阶段 5）。
     // 只在 connected 上报，且同一状态不去重复刷 —— snapshot 会被各种事件触发。
     onSnapshot: (snap) => {
+      require("../environment").environment.observeNetwork(snap);
       if (!snap || snap.leafStatus !== "connected") {
         capsReported = false; // 掉线后重置，重连时会再报一次
         return;

@@ -21,6 +21,7 @@ const items = [
     { key: "model", label: "大脑", desc: "多套模型", icon: "cpu" },
     { key: "skill", label: "技能", desc: "行为模板", icon: "wand" },
     { key: "knowledge", label: "知识库", desc: "私人知识", icon: "book" },
+    { key: "extensions", label: "扩展管理", desc: "状态和授权", icon: "folder" },
     { key: "mcp", label: "工具服务", desc: "MCP", icon: "plug" },
     { key: "bot", label: "机器人", desc: "QQ 接入", icon: "bot" },
     { key: "voice", label: "语音", desc: "音色库管理", icon: "chat", requiresExtension: "speech.tts" },
@@ -80,6 +81,7 @@ function goSettings(key) {
           <path d="M19 12.5 19.6 14 21 14.6 19.6 15.2 19 16.7 18.4 15.2 17 14.6 18.4 14 19 12.5Z" />
         </template>
         <path v-else-if="it.icon === 'book'" d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+        <path v-else-if="it.icon === 'folder'" d="M3 6h7l2 2h9v12H3z" />
         <template v-else-if="it.icon === 'plug'">
           <path d="M9 7V3M15 7V3" />
           <path d="M7 7h10v4a5 5 0 0 1-10 0V7Z" />

@@ -141,6 +141,79 @@ function setupConsoleRoutes(app) {
     });
     modelConfigFile.startWatch();
 
+    require('../extensions/managementRoutes')(app, requireAdmin);
+
+    app.post("/api/care/preferences", async (req, res) => {
+        if (!requireAdmin(req, res)) return;
+        res.set("Cache-Control", "no-store");
+        const connection = require("../ai/connectionAiContext");
+        let ctx;
+        try {
+            const sessionId = require("../session/localSession").currentSessionIdSync();
+            if (!sessionId || !require("../services/ownerIdentity").isOwnerLocalSession(sessionId)) {
+                return res.status(403).json({ message: "请先打开主人本机聊天" });
+            }
+            const memory = require("../services/memory");
+            const rows = await require("../session/sessionManager").getSessionMessages(sessionId, 60);
+            if (req.body?.content !== undefined) {
+                if (!req.body.ignore) await memory.confirmPreference(req.body.content, rows, sessionId);
+                care.discardCandidate(rows, req.body.content);
+                return res.json([]);
+            }
+            const judge = require("../ai/memoryJudge");
+            const cached = care.pendingPreferences(rows, judge.preferenceLines(rows, memory.isSensitive));
+            if (cached.length) return res.json(cached);
+            const model = require("../ai/analysisModel").analysisModel(care.read().analysisModel, consoleModelUid());
+            if (model) return res.json(await judge.suggestPreferences(model, rows, memory.isSensitive));
+            ctx = await connection.createConnectionAiContext(consoleModelUid());
+            res.json(await judge.suggestPreferences(ctx, rows, memory.isSensitive));
+        } catch {
+            res.status(400).json({ message: "请检查模型配置或刷新候选偏好后重试" });
+        } finally {
+            if (ctx) connection.cleanupConnectionAiContext(ctx);
+        }
+    });
+
+    const care = new (require("../care").Care)(require("../kirariHome").homeDir);
+    app.post("/api/care/persona-suggestion", async (req, res) => {
+        if (!requireAdmin(req, res)) return;
+        res.set("Cache-Control", "no-store");
+        const connection = require("../ai/connectionAiContext");
+        let ctx;
+        try {
+            const uid = consoleModelUid();
+            const model = require("../ai/analysisModel").analysisModel(care.read().analysisModel, uid);
+            if (!model) ctx = await connection.createConnectionAiContext(uid);
+            res.json(await require("../ai/memoryJudge").suggestPersonaBehavior(model || ctx, req.body?.persona));
+        } catch {
+            res.status(400).json({ message: "请检查模型配置和人格草稿后重试" });
+        } finally {
+            if (ctx) connection.cleanupConnectionAiContext(ctx);
+        }
+    });
+    for (const method of ["get", "post"]) {
+        app[method]("/api/care/profile", async (req, res) => {
+            if (!requireAdmin(req, res)) return;
+            res.set("Cache-Control", "no-store");
+            try {
+                const memory = require("../services/memory");
+                res.json(await memory.ownerProfile(method === "post" ? req.body : undefined));
+            } catch {
+                res.status(400).json({ message: "请检查记忆内容或刷新后重试" });
+            }
+        });
+        app[method]("/api/care", (req, res) => {
+            if (!requireAdmin(req, res)) return;
+            try {
+                if (method === "post" && req.body?.behavior !== undefined) return res.json(care.saveBehavior(req.body.behavior));
+                if (method === "post" && req.body?.dismiss !== undefined) return res.json(care.dismiss(req.body.dismiss));
+                res.json(method === "get" ? care.read() : care.save(req.body));
+            } catch {
+                res.status(400).json({ message: "请检查关心设置和文件权限" });
+            }
+        });
+    }
+
     // ---- 服务状态 ----
     app.get("/api/status", async (req, res) => {
         if (!requireAdmin(req, res)) return;
@@ -554,6 +627,7 @@ function setupConsoleRoutes(app) {
                     images: Array.isArray(reply.images) ? reply.images : [],
                 });
             }
+            if (bubbles.length) require("../reviewCare").schedule(sessionId, consoleModelUid());
             send("done", {
                 speech: reply.speech,
                 bubbles,

@@ -507,7 +507,7 @@ function getAdapter(adapterId) {
  *
  * @returns {boolean} 是否找到通道并发出
  */
-function pushToOwnerPrivate(ownerKey, text) {
+function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = false } = {}) {
     const key = String(ownerKey || '').trim();
     const body = String(text || '').trim();
     if (!key || !body) return false;
@@ -525,11 +525,14 @@ function pushToOwnerPrivate(ownerKey, text) {
         if (!ownerIdentity.samePerson(adapter.ownerAccount, wantKey)) continue;
         // 发出去一律用适配器自己记的那份账号（规范值），不把别名递给协议端
         const sendTo = String(adapter.ownerAccount || wantKey).trim();
-        Promise.resolve()
+        const delivery = Promise.resolve()
             .then(() => adapter.sendMessage({ isGroup: false, senderId: sendTo }, { text: body, images: [] }))
-            .then(() => console.log(`[bot] 已把主人任务回发到 ${adapterId} 私聊 (${sendTo})`))
-            .catch((e) => console.warn(`[bot] 主人任务回发私聊失败 (${sendTo}):`, e?.message || e));
-        return true;
+            .then(() => true)
+            .catch(error => {
+                console.warn("[bot] 主人私聊发送失败", adapterId, error?.message || error);
+                return false;
+            });
+        return waitForAdapter ? delivery : true;
     }
     return false;
 }
