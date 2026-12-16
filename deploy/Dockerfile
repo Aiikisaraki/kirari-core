@@ -1,10 +1,5 @@
 # 多阶段构建：编译原生依赖后，只把运行期文件拷进精简镜像。
 #
-# 说明：better-sqlite3 的预编译产物是 N-API（ABI 与 Node 版本无关），
-# 绝大多数平台 npm install 直接取预编译二进制，不需要编译工具链；
-# 若日志显示 node-gyp 编译，说明该平台没有对应预编译包，
-# 这时会自动切到 node:20-bookworm 基础镜像（build-essential 已内置）。
-#
 # ── 组网层 kirari-net 怎么进来 ────────────────────────────────────────
 # 它是与 kirari-core **平级**的本地包（package.json 写的是 file:../kirari-net），
 # 而 Docker 构建上下文只有 kirari-core 一个目录，里面根本没有 ../kirari-net。
@@ -22,12 +17,12 @@
 FROM node:24-bookworm-slim AS deps
 
 WORKDIR /app
-# 说明：bookworm 本身就是 glibc，better-sqlite3 的 N-API 预编译产物直接可用，
-# 不需要任何额外系统包。（曾写 apt-get install libc6-compat —— 那是 Alpine 的
-# 包名，Debian 源里不存在，会让构建直接失败。）
+# better-sqlite3 13 的预编译检测也会触发 node-gyp，工具仅安装在 deps 阶段。
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+RUN npm_config_nodedir=/usr/local npm ci --omit=dev --no-audit --no-fund
 
 # 把组网层放成 node_modules 里的实体目录（覆盖 npm ci 留下的悬空软链）
 COPY --from=kirari_net package.json /kirari-net-src/package.json
@@ -61,6 +56,7 @@ ENV NODE_ENV=production \
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json server.js ./
 COPY src ./src
+RUN node -e "const db = require('better-sqlite3')(':memory:'); db.exec('CREATE TABLE probe(n); INSERT INTO probe VALUES(1)'); require('node:assert/strict').equal(db.prepare('SELECT n FROM probe').pluck().get(), 1); db.close()"
 # 控制台静态页（app.js 检测到 web/dist/index.html 才会启用 /console）
 COPY --from=webbuild /web/dist ./web/dist
 
