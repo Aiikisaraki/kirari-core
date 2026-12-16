@@ -312,8 +312,15 @@ function dropRouteArgKeys(args, route) {
  * 返回 { content, isError, capability }，由调用方回灌模型并记事件。
  * 任何执行异常都转成 isError 结果，不冒泡打断对话循环（与旧 runTool 语义一致）。
  */
-async function dispatch(scopeId, name, args, ctx = {}) {
+const { consumeReplyMedia } = require("../bot/replyPlan");
+async function dispatch(scopeId, name, args, ctx = {}, replyPlan) {
   loadBuiltin();
+  // 远端帧没有经本机确认的主人身份，不能借会话 ID 写入本机数据或再转发。
+  const remoteFrame = ctx.origin === "net-remote" || scopeId === "net:remote";
+  if (remoteFrame && ["memory", "plan", "schedule_task", "schedule_reminder", "subagent",
+      "self_manage", "self_update", "mcp_recheck", "bili_explore", "social"].includes(name)) {
+      return { content: "仅限本机已验证会话调用此工具", isError: true, capability: null };
+  }
 
   // ── 阶段 5：先决定这次调用在哪台设备上执行 ──
   // 用户要的是「按来源决定」：叶子请求默认在叶子自己跑，主机/QQ/网页端默认在主机跑，
@@ -325,7 +332,7 @@ async function dispatch(scopeId, name, args, ctx = {}) {
     // 把 args 也传进去：模型常常不用 @device: 前缀，而是把设备塞在参数里
     // （{"device": "书房"}）或直接挂在工具名前面（「书房 read_file」）。
     // 节点查询由持有全网快照的中心处理，包括来自叶子的对话。
-        if (name !== "mcp_recheck" && !(name === "self_read" && ["nodes", "diagnose"].includes(String(args?.topic).toLowerCase()))) {
+        if (!remoteFrame && name !== "mcp_recheck" && !(name === "self_read" && ["nodes", "diagnose"].includes(String(args?.topic).toLowerCase()))) {
             route = routing ? routing.decide(ctx, name, args) : null;
         }
   } catch (e) {
@@ -382,11 +389,14 @@ async function dispatch(scopeId, name, args, ctx = {}) {
 
   const timeoutMs = cap.timeoutMs || DEFAULT_CAPABILITY_TIMEOUT_MS;
   try {
-    const raw = await withTimeout(
+    const result = await withTimeout(
       Promise.resolve(executor(routeArgs, ctx || {})),
       timeoutMs,
       realName,
     );
+    const raw = providers.get(cap)?.source === "extension"
+        ? consumeReplyMedia(result, !remoteFrame && ctx.isOwner === true && !ctx.isGroup && !resultFailure(result) ? replyPlan : undefined)
+        : result;
     const content = routeNote + truncateResult(serializeToolResult(raw), cap.truncateChars);
     const failure = resultFailure(raw);
     recordCompletion(cap, failure);

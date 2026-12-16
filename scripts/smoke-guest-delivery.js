@@ -212,6 +212,10 @@ async function main() {
   // ═══════════════════════════════════════════════════════════════════
   const scheduledJobs = require(path.join(ROOT, 'src/services/scheduledJobsService'));
   // resolveJobOwner 对个人会话且归属不明时必须返回 ''（不猜成主人桌面）
+  for (const sessionId of ['bot-qq-private:123', 'workspace:friend:task', 'sub::1::job']) {
+    check('旧任务占位归属不得投到主人桌面 ' + sessionId,
+      scheduledJobs.resolveJobOwner({ sessionId, ownerKey: '_local' }) === '');
+  }
   const unknownOwner = scheduledJobs.resolveJobOwner
     ? scheduledJobs.resolveJobOwner({ jobId: 'x', sessionId: guestWsSid, ownerKey: '' })
     : '';

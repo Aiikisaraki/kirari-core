@@ -1,3 +1,4 @@
+const { privateToolOwner } = require("../../services/presence/presencePolicy");
 // src/capabilities/builtin/bili_explore.js
 // 插件调用入口：bili_explore（Core 兼容层）。
 //
@@ -71,6 +72,7 @@ const capability = defineCapability({
 });
 
 async function dispatch(args, ctx) {
+  if (!privateToolOwner(ctx)) return { ok: false, code: "FORBIDDEN", error: "只有主人能在私聊里让我去 B 站" };
   const a = args || {};
   const action = String(a.action || '');
   // 总闸：B站功能被关掉后，除查看/修改开关本身外，所有动作一律拒绝
@@ -79,7 +81,6 @@ async function dispatch(args, ctx) {
     return { ok: false, disabled: true, error: 'B站功能总开关已关闭。要让我去B站，先说「开启B站」（需确认）。' };
   }
   const c = ctxOf(ctx);
-  if (c.role !== 'owner' || c.isGroup === true) return { ok: false, error: '只有主人能在私聊里让我去 B 站' };
 
   if (action === 'settings') return { ok: true, ...bs };
   if (action === 'setInteraction') {

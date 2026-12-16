@@ -1,3 +1,6 @@
+const { oneBotParts, describeParts } = require("./incomingMedia");
+const { SocialDecoder } = require("./protocols");
+const { SendTracker } = require("./delivery");
 // src/bot/onebotAdapter.js
 // OneBot 正向 WS 适配器（NapCat / LLOneBot）—— 从桌宠版 electron/adapter/onebot-adapter.ts
 // 移植为**纯 Node 版**（用户拍板：机器人搬进核心版）。
@@ -18,6 +21,7 @@ const WebSocket = require('ws');
 const RECONNECT_DELAY = 5000;
 
 class OneBotAdapter {
+  get delivery() { return require("./protocols").protocolCapabilities("onebot", this.connected); }
     /**
      * @param {Object} cfg 适配器配置 { id, name, enabled, config: { wsUrl, token?, ... } }
      * @param {(incoming: Object) => void} onMessage 收到合规消息的回调
@@ -31,6 +35,7 @@ class OneBotAdapter {
         this.reconnectTimer = null;
         this.echoSeq = 0;
         this.selfQQ = '';
+        this.sends = new SendTracker();
         this.pendingImages = new Map(); // echo -> { resolve, timer }
         // 通用 action 回调等待表（callAction 用）：echo -> { resolve, timer }
         this.pendingActions = new Map();
@@ -85,6 +90,7 @@ class OneBotAdapter {
         }
         this.ws = ws;
         ws.on('open', () => {
+            if (this.ws !== ws) return;
             this.connected = true;
             this.setError('');
             console.log(`[onebot] 已连接 ${this.name}`);
@@ -101,13 +107,16 @@ class OneBotAdapter {
                 }, 1500);
             }
         });
-        ws.on('message', (raw) => this.handleFrame(String(raw)));
+        ws.on('message', (raw) => { if (this.ws === ws) void this.handleFrame(String(raw)); });
         ws.on('close', () => {
+            if (this.ws !== ws) return;
+            this.clearPending();
             this.connected = false;
             this.ws = null;
             this.scheduleReconnect();
         });
         ws.on('error', (e) => {
+            if (this.ws !== ws) return;
             this.connected = false;
             this.setError(e?.message || '连接出错');
         });
@@ -121,15 +130,20 @@ class OneBotAdapter {
         }, RECONNECT_DELAY);
     }
 
+    clearPending() {
+        this.sends.close();
+        for (const pending of [this.pendingImages, this.pendingActions]) {
+            for (const pend of pending.values()) { clearTimeout(pend.timer); pend.resolve(null); }
+            pending.clear();
+        }
+    }
+
     disconnect() {
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
-        for (const pend of this.pendingImages.values()) clearTimeout(pend.timer);
-        this.pendingImages.clear();
-        for (const pend of this.pendingActions.values()) clearTimeout(pend.timer);
-        this.pendingActions.clear();
+        this.clearPending();
         if (this.ws) {
             try {
                 this.ws.close();
@@ -204,6 +218,7 @@ class OneBotAdapter {
             return;
         }
         // action 回包（带 echo）：get_login_info / get_image / 通用 callAction
+        if (this.sends.accept(frame)) return;
         if (frame && frame.echo) {
             if (typeof frame.echo === 'string' && frame.echo.startsWith('kirari-login-')) {
                 const d = frame.data || {};
@@ -233,122 +248,24 @@ class OneBotAdapter {
         // notice 帧：谁进群/退群、谁戳一戳、名片变了……
         // 这些原来被 post_type !== 'message' 整包丢弃，她对"身边发生了什么"完全无感。
         if (frame && frame.post_type === 'notice') {
-            this.handleNotice(frame);
+            await this.handleNotice(frame);
             return;
         }
         // 请求帧（加好友/加群邀请）：只记录，不自动同意——涉及身份决策必须交给人。
         if (frame && frame.post_type === 'request') {
-            this.handleRequest(frame);
+            await this.handleNotice(frame);
             return;
         }
         if (!frame || frame.post_type !== 'message') return;
         await this.handleMessage(frame);
     }
 
-    /**
-     * notice 事件 → 统一事件对象，交给上层（social 服务）落库。
-     * OneBot v11 的 notice_type 有：group_increase / group_decrease / group_upload /
-     * group_admin / group_ban / group_recall / friend_add / friend_recall / notify(poke)。
-     */
-    handleNotice(frame) {
+    notices = new SocialDecoder("onebot");
+
+    async handleNotice(frame) {
         if (frame.self_id) this.selfQQ = String(frame.self_id);
-        const noticeType = String(frame.notice_type || '');
-        const subType = String(frame.sub_type || '');
-        const groupId = frame.group_id ? String(frame.group_id) : null;
-        const userId = frame.user_id != null ? String(frame.user_id) : null;
-        const targetId = frame.target_id != null ? String(frame.target_id) : null;
-
-        // notify 下面再分 poke（戳一戳）/ lucky_king 等，统一归成 notify:poke 这种形式
-        const eventType = noticeType === 'notify' ? `notify:${subType || 'unknown'}` : `${noticeType}${subType ? `:${subType}` : ''}`;
-
-        // 感兴趣的才记（其余事件噪声大，记了也没用）
-        const INTERESTING = new Set([
-            'group_increase:approve',
-            'group_increase:invite',
-            'group_decrease:leave',
-            'group_decrease:kick',
-            'group_decrease:kick_me',
-            'group_admin:set',
-            'group_admin:unset',
-            'group_recall',
-            'friend_add',
-            'notify:poke',
-            'group_ban:ban',
-            'group_ban:lift_ban',
-            'group_upload',
-        ]);
-        if (!INTERESTING.has(eventType)) return;
-
-        let detail = '';
-        switch (eventType.split(':')[0]) {
-            case 'group_increase':
-                detail = `${userId || '有人'} 加入了群${groupId ? ` ${groupId}` : ''}`;
-                break;
-            case 'group_decrease':
-                detail = `${userId || '有人'} ${subType === 'kick' ? '被移出' : '离开了'}群${groupId ? ` ${groupId}` : ''}`;
-                break;
-            case 'group_admin':
-                detail = `${userId || '有人'} ${subType === 'set' ? '成为' : '不再是'}管理员（群 ${groupId || ''}）`;
-                break;
-            case 'group_recall':
-                detail = `${userId || '有人'} 撤回了一条消息${groupId ? `（群 ${groupId}）` : ''}`;
-                break;
-            case 'friend_add':
-                detail = `${userId || '有人'} 加你为好友`;
-                break;
-            case 'notify':
-                detail = subType === 'poke'
-                    ? `${userId || '有人'} 戳了戳${targetId && targetId === this.selfQQ ? '你' : ` ${targetId || '某人'} `}`
-                    : `通知：${subType}`;
-                break;
-            case 'group_ban':
-                detail = `${userId || '有人'} 在群 ${groupId || ''} ${subType === 'ban' ? '被禁言' : '解除禁言'}`;
-                break;
-            case 'group_upload':
-                detail = `${userId || '有人'} 在群 ${groupId || ''} 上传了文件`;
-                break;
-            default:
-                detail = eventType;
-        }
-
-        if (typeof this.onNotice === 'function') {
-            try {
-                this.onNotice({
-                    adapterId: this.id,
-                    eventType,
-                    groupId,
-                    actorId: userId,
-                    targetId,
-                    detail,
-                });
-            } catch (e) {
-                console.warn('[onebot] notice 回调失败:', e?.message || e);
-            }
-        }
-    }
-
-    /** 加好友/加群邀请：只上报，不自动同意（身份决策必须由人来做）。 */
-    handleRequest(frame) {
-        const subType = String(frame.sub_type || '');
-        const userId = frame.user_id != null ? String(frame.user_id) : null;
-        const groupId = frame.group_id ? String(frame.group_id) : null;
-        const comment = String(frame.comment || '').trim();
-        if (typeof this.onNotice === 'function') {
-            try {
-                this.onNotice({
-                    adapterId: this.id,
-                    eventType: `request:${subType || 'unknown'}`,
-                    groupId,
-                    actorId: userId,
-                    targetId: null,
-                    detail: subType === 'group'
-                        ? `${userId || '有人'} 申请加入群 ${groupId || ''}${comment ? `（留言：${comment}）` : ''}`
-                        : `${userId || '有人'} 申请加你为好友${comment ? `（留言：${comment}）` : ''}`,
-                });
-            } catch (e) {
-                console.warn('[onebot] request 回调失败:', e?.message || e);
-            }
-        }
+        const event = this.notices.decode(this.id, frame, this.selfQQ);
+        if (event) await this.onNotice?.(event);
     }
 
     async handleMessage(frame) {
@@ -384,6 +301,8 @@ class OneBotAdapter {
             finalText = finalText.replace(new RegExp(`@${this.selfQQ}\\s*`, 'g'), '').trim();
         }
         finalText = finalText.replace(/@all\s*/g, '').trim();
+        const parts = oneBotParts(frame.message, file => this.callAction("get_record", { file, out_format: "wav" }, 5000));
+        finalText = describeParts(finalText, parts);
         // 纯精准 @（无文本无图）补一句招呼，别让机器人沉默
         if (msgType === 'group' && !finalText && images.length === 0 && this.messageMentionsSelf(frame.message)) {
             finalText = '在吗？';
@@ -400,9 +319,10 @@ class OneBotAdapter {
             adapterId: this.id,
             senderId: userId,
             conversationKey,
+            replyId: /^-?\d+$/.test(String(frame.message_id)) ? String(frame.message_id) : undefined,
             replyGroupId: groupId,
             text: finalText,
-            images,
+            images, parts,
             isGroup: msgType === 'group',
             senderName,
             senderRole,
@@ -563,15 +483,24 @@ class OneBotAdapter {
             throw new Error('OneBot 未连接');
         }
         const segs = [];
+        if (outgoing.quote && target.replyId && !outgoing.proactive && (outgoing.text || outgoing.images?.length))
+            segs.push({ type: "reply", data: { id: target.replyId } });
         if (outgoing.text) segs.push({ type: 'text', data: { text: outgoing.text } });
         for (const img of outgoing.images || []) {
             const m = /^data:image\/[a-zA-Z+]+;base64,(.+)$/.exec(img);
             segs.push({ type: 'image', data: { file: m ? `base64://${m[1]}` : img } });
         }
+        if (!target.isGroup && outgoing.audio?.dataUrl) {
+            const data = /^data:audio\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(outgoing.audio.dataUrl);
+            if (data) segs.push({ type: "record", data: { file: "base64://" + data[1] } });
+        }
         const params = { message: segs };
-        if (target.isGroup && target.replyGroupId) params.group_id = target.replyGroupId;
+        if (!segs.length) throw new Error("OneBot 消息为空");
+        if (target.isGroup ? !target.replyGroupId : !target.senderId) throw new Error("OneBot 缺少目标");
+        if (target.isGroup) params.group_id = target.replyGroupId;
         else params.user_id = target.senderId;
-        this.ws.send(JSON.stringify({ action: 'send_msg', params, echo: `kirari-${++this.echoSeq}` }));
+        const ws = this.ws;
+        return this.sends.send(params, line => ws.send(line));
     }
 
     status() {
@@ -579,6 +508,7 @@ class OneBotAdapter {
             id: this.id,
             name: this.name,
             type: 'onebot',
+      delivery: this.delivery,
             connected: this.connected,
             lastError: this.lastError,
             selfQQ: this.selfQQ,

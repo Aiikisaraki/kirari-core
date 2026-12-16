@@ -377,6 +377,7 @@ async function start() {
     if (manager?.snapshot().leafStatus === "connected") reportLocalToolCaps();
   });
   manager = new NetManager(NET_DIR, {
+    onDeviceScene: (id, kind) => require("../environment").environment.observeRemote(id, kind),
     runtime: { product: "core", version: require("../../package.json").version },
     // 组网包自己的日志已经带 [net] 前缀了，这里不要再加一层（否则出现 "[net] [net] ..."）
     onLog: (message) => console.log(message),

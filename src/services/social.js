@@ -1,3 +1,4 @@
+const { describeSocialEvent } = require("../bot/protocols");
 // src/services/social.js
 // 社交环境服务：把她「周围的真实世界」变成她真的能看见的东西。
 //
@@ -34,6 +35,7 @@ function supportsSocial(adapter) {
 async function syncAdapter(adapter, cfg = {}) {
   const adapterId = adapter && adapter.id;
   if (!adapterId) return { ok: false, reason: 'no_adapter' };
+  if (adapter?.delivery && !adapter.delivery.canRefresh) return { ok: false, reason: adapter.delivery.directory ? "offline" : "unsupported" };
   if (!supportsSocial(adapter)) return { ok: false, reason: 'unsupported' };
 
   const result = { ok: true, groups: 0, friends: 0, members: 0 };
@@ -106,7 +108,7 @@ async function recordEvent(evt = {}) {
   const adapterId = String(evt.adapterId || '');
   const eventType = String(evt.eventType || '');
   if (!adapterId || !eventType) return false;
-  await db.addSocialEvent({
+  const saved = await db.addSocialEvent({
     adapterId,
     eventType,
     groupId: evt.groupId || null,
@@ -114,7 +116,8 @@ async function recordEvent(evt = {}) {
     targetId: evt.targetId || null,
     detail: evt.detail || null,
   });
-  return true;
+  if (saved) require('../environment').environment.observeSocial(eventType);
+  return saved;
 }
 
 /** 成员数发生变化的事件类型（需要刷新成员表）。 */
@@ -134,13 +137,14 @@ async function buildEnvironmentBlock(opts = {}) {
   const lines = [];
   try {
     const overview = await db.socialOverview(opts.adapterId || null);
-    if (!overview.groups && !overview.contacts) return '';
+    const events = await db.listSocialEvents({ adapterId: opts.adapterId || null, limit: 8 });
+    if (!overview.groups && !overview.contacts && !events.length) return '';
 
     lines.push('\n\n【你周围的环境 · 这些是事实，不用猜】');
     // 别把内部适配器 id（bot-mvwi1tw3-x1b5 这种）念给她听——那是实现细节，
     // 她看到只会在回答里复读一串乱码。按协议类型说人话即可。
-    if (opts.adapterId) lines.push(`- 你现在是通过 QQ（OneBot 协议端）跟人联系的。`);
-    lines.push(`- 你在 ${overview.groups} 个群里，通讯录里有 ${overview.contacts} 个好友；这些群里一共有 ${overview.members} 个不同的人。`);
+    if (!overview.groups && !overview.contacts) lines.push("- 未获取通讯录，不能推断群和好友总数。");
+    else lines.push(`- 你在 ${overview.groups} 个群里，通讯录里有 ${overview.contacts} 个好友；这些群里一共有 ${overview.members} 个不同的人。`);
     if (overview.people) lines.push(`- 到目前为止真正跟你说过话的有 ${overview.people} 个人。`);
 
     const groups = await db.listSocialGroups(opts.adapterId || null);
@@ -154,7 +158,7 @@ async function buildEnvironmentBlock(opts = {}) {
     }
 
     // 最近发生的事：谁进群了、谁戳你了
-    const events = await db.listSocialEvents({ adapterId: opts.adapterId || null, limit: 8 });
+
     if (events.length) {
       const shown = events.map((e) => `${friendlyEventTime(e.createdAt)} ${describeEvent(e)}`);
       lines.push(`- 最近周围发生的事（新的在前）：${shown.join('；')}。`);
@@ -171,32 +175,7 @@ async function buildEnvironmentBlock(opts = {}) {
 
 /** 一条事件的自然语言描述（提示词和工具返回共用）。 */
 function describeEvent(e) {
-  if (!e) return '';
-  const type = String(e.eventType || '');
-  const base = type.split(':')[0];
-  const group = e.groupId ? `群 ${e.groupId}` : '';
-  switch (base) {
-    case 'group_increase':
-      return `${e.actorId || '有人'} 加入了${group || '群'}`;
-    case 'group_decrease':
-      return `${e.actorId || '有人'} 离开了${group || '群'}`;
-    case 'group_admin':
-      return `${e.actorId || '有人'} 的管理员身份变了（${group}）`;
-    case 'group_recall':
-      return `${e.actorId || '有人'} 撤回了一条消息${group ? `（${group}）` : ''}`;
-    case 'group_ban':
-      return `${e.actorId || '有人'} 在${group}被禁言/解除禁言`;
-    case 'group_upload':
-      return `${e.actorId || '有人'} 在${group}传了文件`;
-    case 'friend_add':
-      return `${e.actorId || '有人'} 加你为好友`;
-    case 'notify':
-      return e.detail || `${e.actorId || '有人'} 戳了你一下`;
-    case 'request':
-      return e.detail || `${e.actorId || '有人'} 发来一个请求`;
-    default:
-      return e.detail || type;
-  }
+    return e ? describeSocialEvent(e) : "";
 }
 
 /** 事件时间措辞：刚发生的事说"刚刚"，别把时间戳直接怼出来。 */

@@ -173,7 +173,7 @@ const { OneBotAdapter } = require(path.join(ROOT, 'src/bot/onebotAdapter'));
 
     console.log('\n[4] social 能力各 action');
     const { dispatch } = require(path.join(ROOT, 'src/capabilities/builtin/social'));
-    const ctx = { sessionId: 'bot-qq-group:111:1001', adapterId: 'qq', role: 'owner', isOwner: true };
+    const ctx = { sessionId: 'bot-qq-private:1001', adapterId: 'qq', role: 'owner', isOwner: true };
     const call = (args) => dispatch(args, ctx);
 
     const overview = await call({ action: 'overview' });
@@ -182,6 +182,11 @@ const { OneBotAdapter } = require(path.join(ROOT, 'src/bot/onebotAdapter'));
     const groupsOut = await call({ action: 'groups' });
     check('groups 列出两个群（limit 缺省不截断）', groupsOut.includes('朋友的群') && groupsOut.includes('大群'), groupsOut.replace(/\n/g, ' | '));
 
+    for (const conflict of [{ isGroup: true }, { chatType: 'channel' }, { isOwner: false },
+      { origin: 'net-remote' }, { sessionId: 'bot-qq-group:111:1001', isGroup: false }]) {
+      const denied = await dispatch({ action: 'friends' }, { ...ctx, ...conflict });
+      check('冲突或公开场合拒绝好友列表', denied.includes('仅限主人私聊'));
+    }
     const friendsOut = await call({ action: 'friends' });
     check('friends 列出两个好友', friendsOut.includes('白尔') && friendsOut.includes('小明'));
 

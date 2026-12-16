@@ -153,20 +153,33 @@ function setupConsoleRoutes(app) {
             if (!sessionId || !require("../services/ownerIdentity").isOwnerLocalSession(sessionId)) {
                 return res.status(403).json({ message: "请先打开主人本机聊天" });
             }
+            const semantic = req.body?.semantic;
             const memory = require("../services/memory");
             const rows = await require("../session/sessionManager").getSessionMessages(sessionId, 60);
-            if (req.body?.content !== undefined) {
-                if (!req.body.ignore) await memory.confirmPreference(req.body.content, rows, sessionId);
-                care.discardCandidate(rows, req.body.content);
+            const { content, ignore } = req.body || {};
+            const judge = require("../ai/memoryJudge");
+            const { preferenceLines } = judge;
+            const { preferenceRequest, ruleKey } = require("../ownerState");
+            const allowed = preferenceLines(rows, memory.isSensitive);
+            if (semantic === "pending") return res.json(care.learned(rows, allowed));
+            if (content !== undefined) {
+                const proposal = semantic && semantic !== true ? semantic : undefined;
+                if (proposal?.at !== undefined && !care.learned(rows, allowed).some(candidate =>
+                    candidate.at === proposal.at && candidate.key === proposal.key &&
+                    candidate.quote === content && candidate.rule === proposal.rule)) throw new Error("候选已变化");
+                if (!ignore) await memory.confirmPreference(content, rows, sessionId, proposal);
+                if (proposal) {
+                    const parsed = preferenceRequest(proposal.rule);
+                    if (parsed) care.discardRule(ruleKey(parsed), proposal.at);
+                } else care.discardCandidate(rows, content);
                 return res.json([]);
             }
-            const judge = require("../ai/memoryJudge");
-            const cached = care.pendingPreferences(rows, judge.preferenceLines(rows, memory.isSensitive));
-            if (cached.length) return res.json(cached);
+            const cached = care.pendingPreferences(rows, allowed);
+            if (!semantic && cached.length) return res.json(cached);
             const model = require("../ai/analysisModel").analysisModel(care.read().analysisModel, consoleModelUid());
-            if (model) return res.json(await judge.suggestPreferences(model, rows, memory.isSensitive));
+            if (model) return res.json(await judge.suggestPreferences(model, rows, memory.isSensitive, semantic === true));
             ctx = await connection.createConnectionAiContext(consoleModelUid());
-            res.json(await judge.suggestPreferences(ctx, rows, memory.isSensitive));
+            res.json(await judge.suggestPreferences(ctx, rows, memory.isSensitive, semantic === true));
         } catch {
             res.status(400).json({ message: "请检查模型配置或刷新候选偏好后重试" });
         } finally {
@@ -197,7 +210,14 @@ function setupConsoleRoutes(app) {
             res.set("Cache-Control", "no-store");
             try {
                 const memory = require("../services/memory");
-                res.json(await memory.ownerProfile(method === "post" ? req.body : undefined));
+                const change = method === "post" ? req.body : undefined;
+                const profile = await memory.ownerProfile(change);
+                if (change && !("relation" in change)) {
+                    const { preferenceRequest, ruleKey } = require("../ownerState");
+                    const previous = preferenceRequest(change.original);
+                    if (previous) care.discardRule(ruleKey(previous));
+                }
+                res.json(profile);
             } catch {
                 res.status(400).json({ message: "请检查记忆内容或刷新后重试" });
             }
@@ -205,6 +225,8 @@ function setupConsoleRoutes(app) {
         app[method]("/api/care", (req, res) => {
             if (!requireAdmin(req, res)) return;
             try {
+                if (method === "post" && req.body?.forgetThread) return res.json(care.forgetThread(req.body.forgetThread, req.body.at));
+                if (method === "post" && req.body?.routineSummary) return res.json(care.routineSettings(req.body.reset));
                 if (method === "post" && req.body?.behavior !== undefined) return res.json(care.saveBehavior(req.body.behavior));
                 if (method === "post" && req.body?.dismiss !== undefined) return res.json(care.dismiss(req.body.dismiss));
                 res.json(method === "get" ? care.read() : care.save(req.body));
@@ -982,6 +1004,18 @@ function setupConsoleRoutes(app) {
     });
 
     // ---- 机器人适配器（pet-client.config.json 的 adapters[]，与桌宠版同一份）----
+    app.post("/api/reply-media", (req, res) => {
+        if (!requireAdmin(req, res) || rejectIfLeaf(res)) return;
+        const cfg = botManager.listStatus().find(item => item.id === req.body?.adapterId);
+        if (!cfg) return res.status(404).json({ message: "适配器不存在" });
+        const { ReplyMedia } = require("../bot/media");
+        try {
+            return res.json(new ReplyMedia(require("../dataDir").dataDir, cfg.id).manage(cfg, req.body));
+        } catch (e) {
+            return res.status(400).json({ message: e.code ? "素材读写失败" : e.message });
+        }
+    });
+
     app.get("/api/bot", (req, res) => {
         if (!requireAdmin(req, res)) return;
         return res.json({ items: botManager.listStatus() });

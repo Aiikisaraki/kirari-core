@@ -6,6 +6,40 @@ const proactive = require('../src/services/presence/proactive');
 const { EnvironmentEvents } = require('../src/environment');
 
 function run() {
+    const { assessOwner, stillAppropriate } = require("../src/ownerState");
+    const envState = new EnvironmentEvents();
+    const planned = assessOwner([], {}, 5000000);
+    envState.observeVoice("neutral", "我在开车", () => true, 5000000);
+    assert.equal(stillAppropriate(planned, envState.ownerState([], {}, 5000001), false, false), false);
+    assert.equal(envState.ownerState([], { current: "可以继续聊了" }, 5000002).blocked, false);
+    const listening = assessOwner([], { current: "听我说就好", settings: { gentle: true, events: true, response: "advice" } });
+    assert.match(listening.reply, /先听/);
+    assert.equal(listening.allowImplicit, false);
+    const voice = new EnvironmentEvents();
+    const nowVoice = 5000000;
+    let bound = true;
+    const valid = () => bound;
+    voice.observeVoice("sad", "天气不错", valid, nowVoice);
+    assert.equal(voice.voiceTone(nowVoice), "");
+    voice.observeVoice("neutral", "我很难过", valid, nowVoice);
+    assert.equal(voice.voiceTone(nowVoice), "");
+    voice.observeVoice("sad", "我很难过。", valid, nowVoice);
+    assert.match(voice.voiceTone(nowVoice), /温和/);
+    assert.equal(voice.ownerSignal([], nowVoice), "");
+    voice.ownerSignal([{ role: "user", content: "我好多了", at: nowVoice + 1 }], nowVoice + 2);
+    assert.equal(voice.voiceTone(nowVoice + 2), "");
+    voice.observeVoice("angry", "我好生气", valid, nowVoice);
+    assert.equal(voice.voiceTone(nowVoice + 900000), "");
+    voice.observeVoice("sad", "我难过", valid, nowVoice);
+    bound = false;
+    assert.equal(voice.voiceTone(nowVoice), "");
+    for (const conflict of [
+        { role: "owner", isOwner: false }, { role: "user", trustedLocal: true },
+        { isOwner: true, chatType: "channel" }, { isOwner: true, sessionId: "bot-group:123" },
+    ]) {
+        const audience = { isGroup: false, ...conflict };
+        assert.equal(isOwnerPrivate(audience), false);
+    }
     assert.equal(isOwnerPrivate(OWNER_PRIVATE), true);
     assert.equal(isOwnerPrivate({ role: 'owner', isGroup: false }), true);
     assert.equal(isOwnerPrivate({ isOwner: true, isGroup: true }), false);

@@ -1,3 +1,8 @@
+const { qqParts, describeParts } = require("./incomingMedia");
+const { QQHistory, quotedIndex } = require("./lifecycle");
+const { WakeupLedger } = require("./wakeup");
+const { SocialDecoder } = require("./protocols");
+const { qqEventTime, qqReference, sendQQ } = require("./delivery");
 // src/bot/qqofficialAdapter.js
 // QQ 官方机器人「WebSocket 反向连接」适配器。
 //
@@ -39,6 +44,7 @@ const KNOWN_EVENTS = new Set([
 ]);
 
 class QQOfficialAdapter {
+  get delivery() { return require("./protocols").protocolCapabilities("qqofficial", this.connected); }
   /**
    * @param {Object} cfg 适配器配置 { id, name, enabled, config: { appId, clientSecret, ... } }
    * @param {(incoming: Object) => void} onMessage 收到合规消息的回调
@@ -162,11 +168,11 @@ class QQOfficialAdapter {
       this.ws = ws;
       ws.on('open', () => {
         if (gen !== this.generation) return;
-        this.connected = true;
+        this.connected = false;
         this.setError('');
         console.log(`[qqofficial] 已连接 ${this.name}`);
       });
-      ws.on('message', (raw) => this.handleFrame(String(raw)));
+      ws.on('message', (raw) => { if (this.ws === ws) this.handleFrame(String(raw)); });
       ws.on('close', () => {
         if (this.ws !== ws) return;
         this.clearHeartbeat();
@@ -275,6 +281,9 @@ class QQOfficialAdapter {
     }
   }
 
+  history = new QQHistory();
+  notices = new SocialDecoder("qqofficial");
+
   handleFrame(raw) {
     let frame;
     try {
@@ -307,8 +316,37 @@ class QQOfficialAdapter {
     else if (frame.s !== undefined && frame.s !== null && Number.isFinite(Number(frame.s))) {
       this.lastSeq = Number(frame.s);
     }
+    if (frame.t === "READY") {
+      this.connected = true;
+      this.setError("");
+      return;
+    }
+    const notice = this.notices.decode(this.id, frame);
+    if (notice) return this.onNotice?.(notice);
     if (!KNOWN_EVENTS.has(frame.t)) return;
     const incoming = this.mapIncoming(frame.t, frame.d || {});
+    if (incoming?.scene === "c2c" && incoming.senderId === this.ownerAccount) {
+      const cfg = this.config;
+      const valid = () => !this.disposed && this.ownerAccount === incoming.senderId && this.config === cfg;
+      const command = this.history.command(incoming.text, String(cfg.appId || cfg.appid || cfg.clientId || ""),
+        incoming.senderId, quotedIndex(frame.d), () => this.ensureToken(), valid,
+        () => this.handleAuthFailure("AccessToken 失效，正在刷新重连"));
+      if (command) {
+        incoming.management = true;
+        return command.then(async text => {
+          if (valid()) await this.sendMessage(incoming, { text, images: [] });
+        }).catch(() => console.warn("[qq] 消息管理结果回发失败"));
+      }
+      try { this.ledger()?.observe(incoming.receivedAt); }
+      catch { console.warn("[qq] 无法保存主人互动时间"); }
+    }
+    if (incoming) incoming.qqContext = this.history.context({
+      app: String(this.config.appId || this.config.appid || this.config.clientId || ""),
+      scene: incoming.scene, target: incoming.scene === "c2c" ? incoming.senderId : incoming.replyGroupId,
+      participant: incoming.senderId,
+    }, incoming.text, incoming.reference, quotedIndex(frame.d));
+    if (incoming?.scene === "c2c") incoming.recentStatus = () => this.history.status(
+      String(this.config.appId || this.config.appid || this.config.clientId || ""), "c2c", incoming.senderId);
     if (incoming && typeof this.onMessage === 'function') this.onMessage(incoming);
   }
 
@@ -326,7 +364,7 @@ class QQOfficialAdapter {
     }
 
     const memberOpenid = String(d.author?.member_openid || d.member_openid || '');
-    const userOpenid = String(d.user_openid || d.author?.user_openid || memberOpenid || '');
+    const userOpenid = String(d.user_openid || d.author?.user_openid || d.author?.id || memberOpenid || '');
     const groupId = String(d.group_openid || '');
     const channelId = String(d.channel_id || '');
     const guildId = String(d.guild_id || '');
@@ -357,17 +395,13 @@ class QQOfficialAdapter {
       senderId = memberOpenid || userOpenid;
       conversationKey = `dm:${guildId || channelId}:${senderId}`;
       scene = 'dm';
+      replyGroupId = guildId;
+      isGroup = true;
     }
-    if (!senderId) return null;
+    if (!senderId || !id.trim() || (isGroup && !replyGroupId)) return null;
 
-    const text = String(d.content ?? '').trim();
-    const images = [];
-    if (Array.isArray(d.attachments)) {
-      for (const att of d.attachments) {
-        const url = typeof att === 'string' ? att : att?.url || att?.URL || '';
-        if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) images.push(url.trim());
-      }
-    }
+    const { images, parts } = qqParts(d.attachments);
+    const text = describeParts(typeof d.content === "string" ? d.content.trim() : "", parts);
     if (!text && images.length === 0) return null;
 
     return {
@@ -376,7 +410,7 @@ class QQOfficialAdapter {
       conversationKey,
       replyGroupId,
       text,
-      images,
+      images, parts,
       isGroup,
       // 场合细节：官方事件里作者只有 openid，没有昵称——留空即可，
       // 至少让模型知道"这是群聊/频道，还有别人在看"（隐私边界靠这个判断）。
@@ -386,51 +420,37 @@ class QQOfficialAdapter {
       // 本适配器回发用；handleIncoming 不读这几个字段，互不干扰
       scene,
       msgId: id,
+      reference: qqReference(d),
+      receivedAt: qqEventTime(d.timestamp),
     };
+  }
+
+  ledger() {
+    const appId = this.config.appId || this.config.appid || this.config.clientId;
+    if (this.config.wakeup !== true || !this.ownerAccount || !appId) return;
+    return new WakeupLedger(require("../dataDir").dataDir, String(appId), this.ownerAccount);
   }
 
   async sendMessage(target, outgoing) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error('QQ 官方机器人未连接');
     }
-    const text = typeof outgoing?.text === 'string' ? outgoing.text.trim() : '';
-    const urls = (Array.isArray(outgoing?.images) ? outgoing.images : [])
-      .map((x) => String(x).trim())
-      .filter((x) => /^https?:\/\//i.test(x));
-    const content = [text, ...urls].filter(Boolean).join('\n');
-    if (!content) return;
-
-    const scene = target?.scene || (target?.isGroup ? 'channel' : 'c2c');
-    let endpoint;
-    if (scene === 'group' && target?.replyGroupId) {
-      endpoint = `${API_BASE}/v2/groups/${encodeURIComponent(target.replyGroupId)}/messages`;
-    } else if (scene === 'channel' && target?.replyGroupId) {
-      endpoint = `${API_BASE}/v2/channels/${encodeURIComponent(target.replyGroupId)}/messages`;
-    } else {
-      endpoint = `${API_BASE}/v2/users/${encodeURIComponent(target?.senderId || '')}/messages`;
-    }
-
-    const token = await this.ensureToken();
-    const body = { msg_type: 0, content };
-    if (target?.msgId) body.msg_id = target.msgId;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `QQBot ${token}`,
-      },
-      body: JSON.stringify(body),
-    });
-    const resp = await res.json().catch(() => ({}));
-    if (res.status === 401 || (resp && Number(resp.code) === 100016)) {
-      this.handleAuthFailure('AccessToken 失效（发消息 401/100016），正在刷新重连');
-      throw new Error('AccessToken 失效，正在重连');
-    }
-    if (!res.ok || (resp && resp.code !== undefined && Number(resp.code) !== 0)) {
-      throw new Error(
-        `发送消息失败（HTTP ${res.status}, code=${resp?.code ?? '-'}）${resp?.message || resp?.msg || ''}`.trim(),
-      );
-    }
+    if (outgoing.proactive && (target?.msgId || !this.delivery.canPush)) throw new Error("QQ 主动发送上下文冲突或连接未就绪");
+    if (!outgoing.proactive && !target?.msgId) throw new Error("QQ 官方机器人缺少被动回复上下文");
+    const scene = outgoing.proactive ? (target.isGroup ? "group" : "c2c") : target.scene;
+    const cfg = this.config;
+    const owner = this.ownerAccount;
+    const ledger = outgoing.care && cfg.wakeup === true ? this.ledger() : undefined;
+    const slot = ledger?.available();
+    if (outgoing.care && cfg.wakeup === true && (!slot || scene !== "c2c" || target.senderId !== owner))
+      return Promise.reject(new Error("当前没有可用的主人召回窗口"));
+    return sendQQ(scene, scene === "c2c" ? target.senderId : target.replyGroupId, target.msgId, outgoing,
+      await this.ensureToken(), () => this.handleAuthFailure("AccessToken 失效，正在刷新重连"), outgoing.quote === false ? undefined : target.reference, {
+        participant: target.senderId, history: target.management ? undefined : this.history, appId: this.config.appId || this.config.appid || this.config.clientId,
+        claimWakeup: slot ? () => this.connected && !this.disposed && this.ownerAccount === owner &&
+          this.config === cfg && cfg.wakeup === true && ledger.claim(slot.at) : undefined,
+        verified: this.config.verified === true, receivedAt: target.receivedAt,
+      });
   }
 
   status() {
@@ -438,6 +458,7 @@ class QQOfficialAdapter {
       id: this.id,
       name: this.name,
       type: 'qqofficial',
+      delivery: this.delivery,
       connected: this.connected,
       lastError: this.lastError,
     };

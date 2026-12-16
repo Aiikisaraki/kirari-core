@@ -86,6 +86,7 @@ export const api = {
     updateKb: (id, p) => request(`/api/kb/${id}`, { method: "PUT", body: JSON.stringify(p) }),
     deleteKb: (id) => request(`/api/kb/${id}`, { method: "DELETE" }),
     // 机器人适配器
+    replyMedia: (p) => request("/api/reply-media", { method: "POST", body: JSON.stringify(p) }),
     listBot: () => request("/api/bot"),
     addBot: (p) => request("/api/bot", { method: "POST", body: JSON.stringify(p) }),
     updateBot: (id, p) => request(`/api/bot/${id}`, { method: "PUT", body: JSON.stringify(p) }),

@@ -121,6 +121,16 @@ async function run() {
         assert.equal(materials.length, 3);
         assert.equal(materials.find(item => item.category === 'shared').key, packId + '/resource/shared');
 
+        for (const conflict of [
+            { sessionId: "bot-group:123", isGroup: false },
+            { sessionId: "bot-channel:123", isGroup: false },
+            { chatType: "channel" }, { role: "user", isOwner: true },
+            { role: "owner", isOwner: false },
+        ]) {
+            const ctx = { ...owner, ...conflict };
+            const block = (await memory.buildMemoryBlock(ctx, "海边", { materials })).block;
+            assert.doesNotMatch(block, /一起看过流星雨/);
+        }
         const ownerBlock = (await memory.buildMemoryBlock(owner, '背景', { materials })).block;
         assert.match(ownerBlock, /插件背景/);
         assert.match(ownerBlock, /虚构人格经历/);

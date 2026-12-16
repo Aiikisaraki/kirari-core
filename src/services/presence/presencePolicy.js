@@ -12,8 +12,22 @@
 const OWNER_PRIVATE = { isOwner: true, isGroup: false };
 
 /** 会话是否是已确认的主人私聊。缺字段按不满足处理（fail-closed）。 */
+function nonPrivateScene(ctx) {
+    return !!ctx.isGroup || /(^|[-:_.])(group|channel|dm):/i.test(String(ctx.sessionId || "")) ||
+        ["group", "channel", "dm"].includes(String(ctx.chatType || "").trim().toLowerCase());
+}
+
+function conflictingOwner(ctx) {
+    return ctx.isOwner === false || (!!ctx.role && ctx.role !== "owner");
+}
+
+function privateToolOwner(ctx = {}) {
+    if (ctx.origin === "net-remote" || nonPrivateScene(ctx) || conflictingOwner(ctx)) return false;
+    return ctx.role === "owner" || ctx.isOwner === true || ctx.trustedLocal === true;
+}
+
 function isOwnerPrivate(audience) {
-  if (!audience || audience.isGroup !== false) return false;
+  if (!audience || audience.isGroup !== false || nonPrivateScene(audience) || conflictingOwner(audience)) return false;
   return audience.isOwner === true || audience.role === 'owner' || audience.trustedLocal === true;
 }
 
@@ -51,4 +65,4 @@ function decideOutreach(input) {
   return { allowed: true, reason: '可以说' };
 }
 
-module.exports = { OWNER_PRIVATE, isOwnerPrivate, decideOutreach };
+module.exports = { privateToolOwner, nonPrivateScene, conflictingOwner, OWNER_PRIVATE, isOwnerPrivate, decideOutreach };

@@ -41,6 +41,8 @@ async function dispatch(args, ctx = {}) {
     }
     return selfOps.update(args && args.fields, {
         sessionId: ctx.sessionId,
+        chatType: ctx.chatType,
+        isGroup: ctx.isGroup,
         uid: ctx.uid,
         origin: ctx.origin,
         role: ctx.role,

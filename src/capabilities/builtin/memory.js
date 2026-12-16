@@ -71,8 +71,11 @@ const capability = defineCapability({
 function ctxOf(ctx = {}) {
     return {
         sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
         uid: ctx.uid,
         role: ctx.role || null,
+        isOwner: ctx.isOwner,
+        chatType: ctx.chatType,
         counterpartId: ctx.counterpartId || null,
         isGroup: typeof ctx.isGroup === 'boolean' ? ctx.isGroup : memory.isGroupSession(ctx.sessionId),
         // 大模型复核用：把本轮已经配好的模型上下文透传给 remember()。

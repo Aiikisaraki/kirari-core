@@ -1,3 +1,4 @@
+const { privateToolOwner } = require("../../services/presence/presencePolicy");
 // src/capabilities/builtin/social.js
 // 内置能力：social —— 她对自己人际环境和所处场合的认知。
 //
@@ -103,6 +104,9 @@ function humanCount(n) {
 
 async function dispatch(args = {}, ctx = {}) {
     const action = String(args.action || '').toLowerCase();
+    if (["friends", "groups", "members", "events", "who", "group", "refresh"].includes(action) && !privateToolOwner(ctx)) {
+        return "仅限主人私聊查询或刷新联系人和群组详情。";
+    }
     const c = ctxOf(ctx);
     const adapterId = args.adapterId ? String(args.adapterId) : c.adapterId;
     // limit 缺省 = 不截断（0）。注意别写成 `Number(...) || 0` 再套 Math.max(1,...)，
@@ -112,6 +116,9 @@ async function dispatch(args = {}, ctx = {}) {
     try {
         if (action === 'overview') {
             const o = await db.socialOverview(adapterId || null);
+            if (!o.groups && !o.contacts && o.events) {
+                return `记录到的环境事件：${o.events} 条。未获取通讯录，群和好友总数未知。`;
+            }
             if (!o.groups && !o.contacts && !o.events) {
                 return '协议端还没同步过社交环境（可能没连上，或这个适配器不支持查群/好友）。'
                     + '如果刚连上，等十几秒再 refresh 一次。';
@@ -254,6 +261,8 @@ async function dispatch(args = {}, ctx = {}) {
             const botManager = require('../../bot/botManager');
             const inst = typeof botManager.getAdapter === 'function' ? botManager.getAdapter(adapterId) : null;
             if (!inst) return `error: 现在没有在运行的适配器${adapterId ? `（${adapterId}）` : ''}，没法刷新。`;
+            if (!inst.delivery.directory) return "error: 这个协议端未提供通讯录同步，只能查询已记录的社交事件。";
+            if (!inst.delivery.canRefresh) return "error: 协议端未就绪，不能刷新通讯录。";
             const r = await social.syncAdapter(inst, inst.config || {});
             if (!r.ok) return `error: 刷新失败（${r.reason === 'unsupported' ? '这个适配器不支持查群/好友' : r.reason}）。`;
             return `刷新完了：${r.groups} 个群、${r.friends} 个好友、${r.members} 条群成员记录。`;

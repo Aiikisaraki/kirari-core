@@ -411,17 +411,17 @@ async function deliverResult(job, owner, taskId, speech) {
         // ① 原会话通道：只有 bot-* 会话发得出去（用户在哪个窗口建的，回哪个）
         const botManager = require('../bot/botManager');
         if (typeof botManager.pushToUserSession === 'function') {
-            sentQq = botManager.pushToUserSession(job.sessionId, speech) ? 1 : 0;
+            sentQq = await botManager.pushToUserSession(job.sessionId, speech) ? 1 : 0;
         }
 
         // ② 按归属人直发私聊 —— 客人的 workspace:/sub:: 任务只能靠这条。
         //    主人走 pushToOwnerPrivate（沿用既有做法的语义），
         //    其他人按自己的 QQ 号找适配器。
-        if (!sentQq && who && body) {
+        if (!sentQq && who && body && !String(job.sessionId).startsWith('bot-')) {
             const ownerIdentity = require('./ownerIdentity');
             const isOwner = ownerIdentity.samePerson(who, ownerIdentity.getOwnerKey());
             if (isOwner && typeof botManager.pushToOwnerPrivate === 'function') {
-                if (botManager.pushToOwnerPrivate(ownerIdentity.canonicalIdentity(who), body)) sentQq = 1;
+                if (await botManager.pushToOwnerPrivate(ownerIdentity.canonicalIdentity(who), body)) sentQq = 1;
             } else if (!isOwner && typeof botManager.pushToUserByAccount === 'function') {
                 // 客人：按他自己的账号发，绝不进主人的窗口
                 if (await botManager.pushToUserByAccount(who, body)) sentQq = 1;

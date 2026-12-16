@@ -1,3 +1,4 @@
+const { nonPrivateScene, conflictingOwner } = require("./presence/presencePolicy");
 // src/services/memory.js
 // 长期记忆引擎：让 Kirari 在「新开一个对话」后依然认得人，同时守住「关于谁的事只能在谁面前说」。
 //
@@ -290,7 +291,7 @@ function counterpartFromSession(sessionId) {
  */
 function resolveIdentity(ctx = {}) {
   const sessionId = String(ctx.sessionId || '');
-  const isGroup = ctx.isGroup != null ? !!ctx.isGroup : isGroupSession(sessionId);
+  const isGroup = nonPrivateScene(ctx);
   // 对话者：显式优先（botManager 传 scene.senderId），否则从 sessionId 推
   const counterpartId = String(
     ctx.counterpartId || ctx.senderId || counterpartFromSession(sessionId),
@@ -299,7 +300,7 @@ function resolveIdentity(ctx = {}) {
     sessionId,
     uid: ctx.uid != null ? ctx.uid : 'anon',
     counterpartId,
-    role: ctx.role || null,
+    role: ctx.role === "owner" && conflictingOwner(ctx) ? null : ctx.role || null,
     isGroup,
     sceneScope: ctx.sceneScope || sceneScopeFromSession(sessionId),
     displayName: ctx.displayName || null,
@@ -554,7 +555,7 @@ function buildMemoryMaterialsBlock(ctx = {}, identity, materials = []) {
   const list = Array.isArray(materials) ? materials : [];
   if (!list.length) return { block: '', items: [] };
   const canShare = ownerPrivate(identity) ||
-    (ctx.isOwner === true && !identity.isGroup && !!identity.counterpartId && identity.counterpartId !== 'unknown');
+    (ctx.isOwner === true && !conflictingOwner(ctx) && !identity.isGroup && !!identity.counterpartId && identity.counterpartId !== 'unknown');
   const order = ['shared', 'fictional', 'background'];
   const selected = [];
   let used = 0;
@@ -698,7 +699,7 @@ async function buildMemoryBlock(ctx = {}, query = '', opts = {}) {
   //     由 disclosureFor 决定能说到什么程度（VAGUE / DEIDENTIFY / SEALED）
   //   · secret 硬红线 → 跨池一律不进入，连暗示的机会都不给
   const usable = (rows || []).filter((m) => {
-    if (m.subject === OWNER_POOL) return isMemoryVisible(m, identity);
+    if (m.subject === OWNER_POOL) return !m.preferenceKey && isMemoryVisible(m, identity);
     const crossed = m._aboutMe || m._viaLink || m._askedAbout;
     if (crossed) {
       // 跨池素材：secret 绝不跨池；群聊里也不跨池（场合闸门优先）
@@ -1151,6 +1152,7 @@ async function remember(input = {}, ctx = {}) {
     content,
     visibility,
     originSession: identity.sessionId || null,
+        evidenceTurnId: typeof ctx.turnId === "string" && ctx.turnId.length <= 128 ? ctx.turnId : null,
     aboutPerson: personal && aboutPerson === cp ? null : aboutPerson,
     source: ['self', 'told', 'observed'].includes(input.source) ? input.source : 'told',
     importance: Number(input.importance) || 3,
@@ -1185,10 +1187,19 @@ async function forget(input = {}, ctx = {}) {
 }
 
 /** 列记忆（当前场合可见）。不含别人的池。 */
-async function confirmPreference(content, rows, sessionId) {
+async function confirmPreference(content, rows, sessionId, proposal) {
     if (typeof content !== "string" || !content.trim() || content.length > 120 || isSensitive(content) ||
         !require("../ai/memoryJudge").preferenceLines(rows, isSensitive).includes(content)) {
         throw new Error("请重新提取偏好");
+    }
+    if (proposal !== undefined) {
+        const { semanticRules } = require("../ownerState");
+        const [choice] = semanticRules([content], [{ index: 0, rule: proposal?.rule }]);
+        const source = [...rows].reverse().find(row => row.role === "user" && (proposal.at === undefined || ("timestamp" in row && row.timestamp === proposal.at)) && typeof row.content === "string" && row.content.trim() === content);
+        if (!choice || isSensitive(choice.rule) || !source || !("id" in source) ||
+            !(proposal.expected === null || typeof proposal.expected === "string")) throw new Error("请重新提取规则");
+        defaultStore().currentBehavior({ text: choice.rule, sessionId, turnId: source.turnId || (/^\d+$/.test(String(source.id)) ? "message:" + source.id : null), expected: proposal.expected });
+        return;
     }
     const result = await remember({ content, kind: "preference", visibility: "private", source: "told" },
         { sessionId, role: "owner", counterpartId: "_local", isGroup: false });
@@ -1197,7 +1208,11 @@ async function confirmPreference(content, rows, sessionId) {
 
 async function ownerProfile(change) {
     const store = defaultStore();
-    if (change !== undefined) {
+    const { setRelation, relationTopics } = require("../relationship");
+    const database = require("../db/dbStorage").getDb();
+    if (change && "relation" in change) {
+        setRelation(database, change, isSensitive);
+    } else if (change !== undefined) {
         const { id, original, content } = change;
         if (!Number.isSafeInteger(id) || typeof original !== "string" ||
             (content !== null && (typeof content !== "string" || !content.trim() || content.length > 2000))) {
@@ -1206,9 +1221,18 @@ async function ownerProfile(change) {
         const changed = await store.changeOwnerMemory(id, original, content?.trim() ?? null, !!content && isSensitive(content));
         if (!changed) throw new Error("记忆已变化，请刷新后重试");
     }
+    const selected = new Set();
+    require("../ownerState").ownerBehavior(require("../db/dbStorage").getDb(), undefined, new Date(), selected, require("../environment").environment.conditions());
     const rows = await store.listMemories([OWNER_POOL], { limit: 500 });
-    return rows.filter(row => row.subject === OWNER_POOL).map(({ id, kind, content, source, epistemic, visibility, updatedAt }) =>
-        ({ id, kind, content, source, epistemic, visibility, updatedAt }));
+    const relations = new Map(relationTopics(database).map(entry => [entry.id, entry]));
+    return rows.filter(row => row.subject === OWNER_POOL).map(row => {
+        const { id, kind, content, source, epistemic, visibility, updatedAt } = row;
+        return { id, kind, content, source, epistemic, visibility, updatedAt, relation: relations.get(id), preferenceKey: row.preferenceKey, active: !!row.preferenceKey && selected.has(row.preferenceKey),
+            evidence: row.evidenceTurnId && row.originSession
+                ? { sessionId: row.originSession, turnId: row.evidenceTurnId } : null,
+            corrections: store.memoryCorrections(id),
+        };
+    });
 }
 
 async function list(ctx = {}, opts = {}) {

@@ -1,3 +1,6 @@
+const { inbox, voiceUsage } = require("./incomingMedia");
+const { ReplyMedia } = require("./media");
+const { ReplyPlan, synthesizeReply } = require("./replyPlan");
 // src/bot/botManager.js
 // 机器人适配器管理（核心版）：读 pet-client.config.json 的 adapters[] → 起
 // OneBot 连接 → 把入站消息喂给内核 getReply → 回发。
@@ -78,7 +81,7 @@ function noteAccount(adapterId, senderId) {
     return isNew;
 }
 
-async function handleIncoming(cfg, incoming, ownerAccount) {
+async function handleIncoming(cfg, incoming, ownerAccount, replyPlan) {
     const uid = botUid();
     // 主人账号 → 并入「本机会话」（local-session.json 那份，桌宠版/控制台共用同一段主对话）；
     // 客人 → 独立 bot- 会话（前缀被 localSession 排除，永不并进主对话）。
@@ -115,7 +118,7 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
         ? await localSession.ensureLocalSessionId()
         : `bot-${incoming.adapterId}-${incoming.conversationKey}`;
     console.log(
-        `[bot] 入站 ${incoming.adapterId} ${incoming.conversationKey}${isOwnerAccount ? '（主人，并入主对话）' : ''}: "${incoming.text.slice(0, 40)}"`,
+        `[bot] 入站 ${incoming.adapterId} ${incoming.conversationKey}${isOwnerAccount ? '（主人，并入主对话）' : ''}`,
     );
 
     // 场合：群聊仅在有 groupId 时按群隔离位置，私聊按人；避免群聊与私聊共享"主人位置"。
@@ -169,6 +172,7 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
         }
         const reply = await aiReplyService.getReply({
             aiContext,
+            replyPlan,
             content: incoming.text,
             images: incoming.images || [],
             sessionId,
@@ -178,6 +182,7 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
             kbContext,
             // 场合信息：让她知道自己在群聊/私聊、对方是谁，从而决定语气与隐私边界
             scene: {
+                qqContext: incoming.qqContext,
                 chatType: incoming.isGroup ? 'group' : 'private',
                 groupId: incoming.replyGroupId || '',
                 groupName,
@@ -232,7 +237,7 @@ async function handleIncoming(cfg, incoming, ownerAccount) {
  * sessionId 形如 `bot-<adapterId>-<conversationKey>`，其中 conversationKey 是
  * `private:<userId>` / `group:<groupId>:<userId>` / `channel:...` / `dm:...`。
  *
- * @returns {boolean} 是否真的发出去了
+ * @returns {false|Promise<boolean>} 无路由返回 false，有路由等待协议回执
  */
 function pushToUserSession(sessionId, text) {
     const sid = String(sessionId || '');
@@ -248,8 +253,7 @@ function pushToUserSession(sessionId, text) {
     let adapterId = '';
     for (const id of running.keys()) {
         if (rest === id || rest.startsWith(`${id}-`)) {
-            adapterId = id;
-            break;
+            if (id.length > adapterId.length) adapterId = id;
         }
     }
     if (!adapterId) {
@@ -257,7 +261,7 @@ function pushToUserSession(sessionId, text) {
         return false;
     }
     const adapter = running.get(adapterId);
-    if (!adapter) return false;
+    if (!adapter || !adapter.delivery.canPush) return false;
 
     const conversationKey = rest.slice(adapterId.length + 1);
     if (!conversationKey) return false;
@@ -265,32 +269,20 @@ function pushToUserSession(sessionId, text) {
     // 还原成 adapter.sendMessage 需要的 target 形状
     const privateM = /^private:(.+)$/.exec(conversationKey);
     const groupM = /^group:([^:]+):(.*)$/.exec(conversationKey);
-    const channelM = /^channel:(.+)$/.exec(conversationKey);
-    const dmM = /^dm:(.+)$/.exec(conversationKey);
-
     let target = null;
     if (groupM) {
         target = { isGroup: true, replyGroupId: groupM[1], senderId: groupM[2] || '' };
     } else if (privateM) {
         target = { isGroup: false, senderId: privateM[1] };
-    } else if (channelM) {
-        target = { isGroup: true, replyGroupId: channelM[1], senderId: '' };
-    } else if (dmM) {
-        target = { isGroup: false, senderId: dmM[1] };
     }
     if (!target || !target.senderId && !target.replyGroupId) return false;
 
-    // sendMessage 是 async，但调用方（调度器）不 await —— 这里自己兜住异常，
-    // 免得变成 unhandled rejection 把进程告警刷屏。
-    Promise.resolve()
-        .then(() => adapter.sendMessage(target, { text: body, images: [] }))
-        .then(() => {
-            console.log(`[bot] 已主动回发到 ${conversationKey}`);
-        })
-        .catch((e) => {
-            console.warn(`[bot] 主动回发失败（${conversationKey}）:`, e?.message || e);
+    return adapter.sendMessage(target, { text: body, images: [], proactive: true })
+        .then(() => true)
+        .catch(error => {
+            console.warn("[bot] 平台回发失败", adapterId, error?.message);
+            return false;
         });
-    return true;
 }
 
 /** 起一个适配器（内部）：连接 + 绑定消息处理 + 回发。 */
@@ -300,15 +292,42 @@ function startAdapter(cfg) {
     const adapter = new AdapterClass(cfg, async (incoming) => {
         noteAccount(cfg.id, incoming.senderId);
         // ownerAccount 从实例实时读（设主人后即时生效，不等重启）
-        const reply = await handleIncoming(cfg, incoming, adapter.ownerAccount);
+        const boundOwner = adapter.ownerAccount;
+        const tts = !incoming.isGroup && (cfg.type === "onebot" || (cfg.type === "qqofficial" &&
+            incoming.scene === "c2c" && incoming.senderId && incoming.senderId === adapter.ownerAccount))
+            ? require("../extensions/host").getExtensionHost()?.getService("speech.tts") : null;
+        const media = new ReplyMedia(require("../dataDir").dataDir, cfg.id).scope(
+            () => ({ ...cfg, config: adapter.config, ownerAccount: adapter.ownerAccount }), incoming);
+        const replyPlan = new ReplyPlan({
+            media,
+            usage: !incoming.isGroup && boundOwner && boundOwner === incoming.senderId && incoming.conversationKey === "private:" + boundOwner
+                ? voiceUsage(adapter, boundOwner, incoming.parts) : undefined,
+            inbox: inbox(incoming.parts, () => !incoming.isGroup && !!boundOwner && boundOwner === incoming.senderId &&
+                incoming.conversationKey === "private:" + boundOwner && running.get(cfg.id) === adapter && adapter.ownerAccount === boundOwner,
+                incoming.parts?.some(p => p.kind === "audio") && boundOwner === incoming.senderId
+                    ? require("../extensions/host").getExtensionHost()?.getService("speech.stt") : null,
+                (emotion, text) => require("../environment").environment.observeVoice(emotion, text,
+                    () => running.get(cfg.id) === adapter && adapter.ownerAccount === boundOwner)),
+            protocol: cfg.type, group: !!incoming.isGroup, voice: typeof tts?.synthesize === "function", status: incoming.recentStatus,
+            quote: cfg.type === "onebot" ? !!incoming.replyId : !!incoming.reference && ["c2c", "group"].includes(incoming.scene),
+        });
+        const reply = await handleIncoming(cfg, incoming, adapter.ownerAccount, replyPlan);
         try {
             // 气泡逐条发送：真人聊天是连发短消息。200ms 间隔防限流（feiyu-os「频率克制」条款）。
             const { splitSpeechBubbles } = require('../services/reply/promptBuilder');
             const bubbles = splitSpeechBubbles(reply.speech || '');
+            const audio = replyPlan.format === "voice" ? await synthesizeReply(tts, bubbles.join("\n"), cfg.type === "qqofficial" ? "silk" : "mp3", replyPlan.speed) : null;
+            const attachment = replyPlan.attachment();
+            if (running.get(cfg.id) !== adapter || (boundOwner === incoming.senderId && boundOwner !== adapter.ownerAccount)) return;
+            if ((attachment || audio || cfg.type === 'qqofficial') && bubbles.length > 1) bubbles.splice(0, bubbles.length, bubbles.join('\n'));
+            if (!bubbles.length && (attachment || reply.images?.length)) bubbles.push('');
             for (let i = 0; i < bubbles.length; i++) {
                 await adapter.sendMessage(incoming, {
+                    files: i === 0 ? attachment?.files : undefined,
+                    audio: i === 0 ? attachment?.audio || audio : null,
+                    quote: i === 0 && replyPlan.quote,
                     text: bubbles[i],
-                    images: i === 0 ? (Array.isArray(reply.images) ? reply.images : []) : [],
+                    images: i === 0 ? attachment?.images || replyPlan.images(reply.images) : [],
                 });
                 if (i < bubbles.length - 1) {
                     await new Promise((r) => setTimeout(r, 200));
@@ -329,6 +348,7 @@ function startAdapter(cfg) {
             if (social.affectsMembership(evt.eventType) && evt.groupId) {
                 setTimeout(async () => {
                     try {
+                        if (!adapter.delivery.canRefresh || running.get(cfg.id) !== adapter) return;
                         const r = await social.refreshGroup(adapter, evt.groupId);
                         if (r.ok) console.log(`[social] 群 ${evt.groupId} 成员已刷新（${r.members} 人）`);
                     } catch (e) {
@@ -463,6 +483,7 @@ function listStatus() {
             id: c.id,
             name: c.name,
             type: c.type,
+            delivery: require('./delivery').deliveryCapabilities(c.type, !!ad?.connected),
             enabled: c.enabled !== false,
             connected: ad ? ad.connected : false,
             lastError: ad ? ad.lastError : '',
@@ -486,8 +507,8 @@ function stopAll() {
  */
 function getAdapter(adapterId) {
     if (adapterId) return running.get(String(adapterId)) || null;
-    const first = running.values().next();
-    return first.done ? null : first.value;
+    const adapters = [...running.values()];
+    return adapters.find(a => a.delivery.canRefresh) || adapters[0] || null;
 }
 
 /**
@@ -505,9 +526,9 @@ function getAdapter(adapterId) {
  * 且这里逐字比对 adapter.ownerAccount —— 配置里没设成主人的账号一律不发。
  * 客人（role=user）的任务不会走到这里（scheduledJobsService 只在 owner 匹配时调）。
  *
- * @returns {boolean} 是否找到通道并发出
+ * @returns {boolean|Promise<boolean>} 默认等待协议回执
  */
-function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = false } = {}) {
+function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = true, care = false } = {}) {
     const key = String(ownerKey || '').trim();
     const body = String(text || '').trim();
     if (!key || !body) return false;
@@ -521,12 +542,14 @@ function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = false } = {}) {
     const wantKey = ownerIdentity.canonicalIdentity(key);
 
     for (const [adapterId, adapter] of running) {
+        if (!adapter.delivery.canPush) continue;
         // 只有一个适配器会配置这位主人；ownerAccount 是实时同步的 setOwner 值
         if (!ownerIdentity.samePerson(adapter.ownerAccount, wantKey)) continue;
         // 发出去一律用适配器自己记的那份账号（规范值），不把别名递给协议端
-        const sendTo = String(adapter.ownerAccount || wantKey).trim();
+        const sendTo = String(adapter.ownerAccount || "").trim();
+        if (!sendTo) continue;
         const delivery = Promise.resolve()
-            .then(() => adapter.sendMessage({ isGroup: false, senderId: sendTo }, { text: body, images: [] }))
+            .then(() => adapter.sendMessage({ isGroup: false, senderId: sendTo }, { text: body, images: [], proactive: true, care }))
             .then(() => true)
             .catch(error => {
                 console.warn("[bot] 主人私聊发送失败", adapterId, error?.message || error);
@@ -562,18 +585,21 @@ async function pushToUserByAccount(account, text) {
     const body = String(text || '').trim();
     if (!target || !body) return false;
 
-    const send = (adapterId, adapter) => {
-        Promise.resolve()
-            .then(() => adapter.sendMessage({ isGroup: false, senderId: target }, { text: body, images: [] }))
-            .then(() => console.log(`[bot] 已把任务结果回发到 ${adapterId} 私聊 (${target})`))
-            .catch((e) => console.warn(`[bot] 任务结果回发私聊失败 (${target}):`, e?.message || e));
+    const send = async (adapterId, adapter) => {
+        try {
+            await adapter.sendMessage({ isGroup: false, senderId: target }, { text: body, images: [], proactive: true });
+            return true;
+        } catch (error) {
+            console.warn("[bot] 任务结果回发失败", adapterId, error?.message);
+            return false;
+        }
     };
 
     // ① 精确匹配适配器登记的账号（主号位）
     for (const [adapterId, adapter] of running) {
+        if (!adapter.delivery.canPush) continue;
         if (String(adapter.ownerAccount || '').trim() === target) {
-            send(adapterId, adapter);
-            return true;
+            return send(adapterId, adapter);
         }
     }
 
@@ -609,9 +635,11 @@ async function pushToUserByAccount(account, text) {
     }
 
     for (const [adapterId, adapter] of running) {
+        if (!adapter.delivery.canPush) continue;
+        // A contact record alone does not identify the app that issued an OpenID.
+        if (adapter instanceof QQOfficialAdapter || !/^[0-9]+$/.test(target)) continue;
         if (typeof adapter.sendMessage !== 'function') continue;
-        send(adapterId, adapter);
-        return true;
+        return send(adapterId, adapter);
     }
     return false;
 }

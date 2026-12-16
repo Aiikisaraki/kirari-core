@@ -13,6 +13,24 @@ async function read(node, ctx = {}, page = 1) {
 }
 
 async function run() {
+    const owner = { role: "owner", isOwner: true, sessionId: "local-test" };
+    const protocols = await caps.dispatch("test", "self_read", { topic: "protocols" }, owner);
+    assert.match(protocols.content, /本机未配置协议端/);
+    for (const conflict of [{ isOwner: false }, { isGroup: true }, { chatType: "channel" }, { sessionId: "bot-group:123" }]) {
+        const ctx = { ...owner, ...conflict };
+        const denied = await caps.dispatch("test", "self_read", { topic: "protocols" }, ctx);
+        assert.doesNotMatch(denied.content, /本机未配置协议端|OneBot/);
+        const read = await caps.dispatch("test", "self_read", { topic: "settings" }, ctx);
+        const bili = await caps.dispatch("test", "bili_explore", { action: "settings" }, ctx);
+        const social = await caps.dispatch("test", "social", { action: "friends" }, ctx);
+        assert.doesNotMatch(read.content, /当前模型/);
+        assert.match(bili.content, /FORBIDDEN/);
+        assert.match(social.content, /仅限主人私聊/);
+    }
+    for (const name of ["memory", "schedule_reminder", "schedule_task", "self_manage", "self_update", "subagent"]) {
+        const result = await caps.dispatch("net:remote", name, {}, { ...owner, origin: "net-remote" });
+        assert.equal(result.isError, true);
+    }
     caps.inventory('test');
     const values = [{ ok: false, code: 'FORBIDDEN' }, 'error: private-message', 'ok'];
     caps.registerGlobal([{ name: 'usage_test', execute: () => values.shift() }]);

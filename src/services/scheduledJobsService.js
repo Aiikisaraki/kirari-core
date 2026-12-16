@@ -58,7 +58,7 @@ function resolveJobOwner(job = {}) {
   //     这正是用户报障「朋友的任务结果跑到我这儿」的路径。
   //     所以这类会话只接受显式归属，推不出来就返回空。
   const sid = String(job.sessionId || '');
-  const isPerPersonSession = sid.startsWith('workspace:') || sid.startsWith('sub::');
+  const isPerPersonSession = /^(?:bot-|workspace:|sub::)/i.test(sid.trim());
   if (isPerPersonSession && (!owner || owner === '_local')) {
     console.warn(
       `[sched] ⚠️ 个人会话（${sid.slice(0, 40)}）里的任务查不到归属人，`
@@ -95,7 +95,7 @@ function resolveJobOwner(job = {}) {
  *   ② 原会话所在平台（QQ 私聊/群）——用户在哪儿定的，就在哪儿收到
  * 两条都失败时**明确告警**，不再假装成功。
  */
-function deliverReminder(job) {
+async function deliverReminder(job) {
   const text = String(job.payload || '');
   if (!text) {
     console.warn(`[sched] 提醒 job=${job.jobId} 内容为空，跳过`);
@@ -135,7 +135,7 @@ function deliverReminder(job) {
   try {
     const botManager = require('../bot/botManager');
     if (typeof botManager.pushToUserSession === 'function') {
-      sentBySession = !!botManager.pushToUserSession(job.sessionId, text);
+      sentBySession = !!(await botManager.pushToUserSession(job.sessionId, text));
       if (sentBySession) sentPlatform = 1;
     }
 
@@ -153,12 +153,12 @@ function deliverReminder(job) {
     //
     // 现在两侧都过 canonicalIdentity 再比：'_local'、本机会话 UUID、
     // '1980308740' 会被认成同一个人。以后不管写入方用哪种写法都不会再错。
-    if (!sentBySession && owner) {
+    if (!sentBySession && owner && !String(job.sessionId).startsWith('bot-')) {
       const ownerIdentity = require('./ownerIdentity');
       if (ownerIdentity.samePerson(owner, ownerIdentity.getOwnerKey())
           && typeof botManager.pushToOwnerPrivate === 'function') {
         // 发出去时一律用规范键，别把历史别名递给下游
-        if (botManager.pushToOwnerPrivate(ownerIdentity.canonicalIdentity(owner), text)) sentPlatform = 1;
+        if (await botManager.pushToOwnerPrivate(ownerIdentity.canonicalIdentity(owner), text)) sentPlatform = 1;
       }
     }
   } catch (e) {
@@ -245,7 +245,7 @@ async function scanOnce() {
             jobStore.save({ ...job, status: 'fired', updatedAt: now }, 'job_fired');
             continue;
           }
-          delivered = deliverReminder(job);
+          delivered = await deliverReminder(job);
         } else if (job.kind === 'daily_brief' && !presence) {
           // 阶段 E：简报任务（每 uid × 08/16/22 三档）。生成成功与否都顺延，
           // 失败时 briefSchedule 内部已回滚档位锁并 warn，不会形成 15s 热循环。

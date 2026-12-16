@@ -43,6 +43,7 @@ module.exports = {
     }
     const session = await module.exports.initSession(sessionId);
     session.push({
+      turnId: require('../session/eventRecorder').currentTurnId() || null,
       timestamp: Date.now(),
       role,
       content,
@@ -59,6 +60,7 @@ module.exports = {
     const session = (await module.exports.getSession(sessionId)) || [];
     return session.slice(-Math.min(500, Math.max(1, limit))).map((m, i) => ({
       id: `${sessionId}:${i}`,
+      turnId: m.turnId || null,
       role: m.role,
       content: m.content,
       emotion: m.emotion || null,
@@ -131,6 +133,8 @@ module.exports = {
   // 而 memories 表在 pet_sessions.db 里、两端共库——所以即使 STORAGE_TYPE=memory
   // （开发态只把"消息"放内存），长期记忆也照常落库。此处透传，语义与 dbStorage 一致。
   ...memoryDaoForwarding(),
+  currentBehavior: (...args) => require('./dbStorage').currentBehavior(...args),
+  memoryCorrections: id => require('./dbStorage').memoryCorrections(id),
 };
 
 /** 惰性转发：避免 memoryStorage ↔ dbStorage 的顶层循环 require。 */

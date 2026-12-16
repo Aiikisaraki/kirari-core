@@ -32,6 +32,8 @@ const capability = defineCapability({
 async function dispatch(args, ctx = {}) {
     return selfOps.manage(args && args.action, args || {}, {
         sessionId: ctx.sessionId,
+        chatType: ctx.chatType,
+        isGroup: ctx.isGroup,
         uid: ctx.uid,
         origin: ctx.origin,
         role: ctx.role,

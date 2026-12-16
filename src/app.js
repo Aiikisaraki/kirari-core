@@ -66,6 +66,7 @@ function createServer() {
     // 中间件
     // 头像上传是 base64（5MB 图片≈6.7MB 文本），只对这条路径放宽体积限制；
     // 它必须排在全局 express.json 之前，否则 100kb 的默认限制会先把请求挡掉。
+    app.use("/api/reply-media", express.json({ limit: "7mb" }));
     app.use("/api/avatar/user", express.json({ limit: "8mb" }));
     app.use("/api/extensions/resources", express.json({ limit: "2mb" }));
     app.use(express.json());
@@ -170,6 +171,8 @@ function createServer() {
             const localSessionId = String(localSession.currentSessionIdSync?.() || "").trim();
             const ownerLocal = !!localSessionId && ownerIdentity.isOwnerLocalSession(localSessionId);
             const { environment } = require("./environment");
+            const { stillAppropriate } = require("./ownerState");
+            const { currentBehavior } = require("./db/dbStorage");
             const { decideOutreach } = require("./services/presence/presencePolicy");
             // 主动搭话固定走 pushToOwnerPrivate（主人专属私聊通道），目标身份就是主人私聊；
             // ownerLocal 只决定能否读取本机桌面私聊历史，不改变投递对象。
@@ -190,24 +193,26 @@ function createServer() {
             const ownerProfile = ownerLocal
                 ? await require("./services/memory").ownerProfile()
                 : [];
-            const decision = care.decide(history, Date.now(), ownerProfile);
-            const signal = environment.ownerSignal(history.map(row => ({ role: row.role, at: row.timestamp, content: row.content })));
+            const decision = care.decide(history, Date.now(), ownerProfile,
+                settings => environment.ownerState(history, { settings, behavior: currentBehavior(), ownerLocal: ownerLocal }));
+            const baseline = decision.baseline;
             const careBlocked = decision.blocked ? (decision.state.reason || true) : false;
             const preMoodVerdict = decideOutreach({
                 event: { source: "presence", kind: "presence-runner", privacy: "owner-private" },
                 audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
                 deviceQuiet: environment.quiet,
-                ownerQuiet: signal === "quiet",
+                ownerQuiet: baseline.ownerQuiet,
                 careBlocked,
             });
             if (!preMoodVerdict.allowed) return false;
             const analysis = require("./ai/analysisModel").analysisModel(decision.state.analysisModel, uid) || ctx;
             const mood = decision.state.gentle && decision.state.semanticMood
                 ? decision.cachedMood || await require("./ai/memoryJudge").judgeMood(analysis, history) : "";
+            const state = environment.ownerState(history, { settings: decision.state, mood, behavior: currentBehavior(), ownerLocal: ownerLocal });
             const hintContext = {
                 audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
                 deviceQuiet: environment.quiet,
-                ownerQuiet: signal === "quiet",
+                ownerQuiet: state.ownerQuiet,
                 moodQuiet: mood === "quiet",
                 careBlocked,
             };
@@ -215,13 +220,16 @@ function createServer() {
                 event: { source: "presence", kind: "presence-runner", privacy: "owner-private" },
                 ...hintContext,
             });
-            if (!verdict.allowed) return false;
-            const tone = decision.state.gentle && (mood === "gentle" || (mood !== "resolved" && signal === "gentle")) ? "\n主人近期可能有压力。尊重原话，语气轻一些，不追问、不诊断，允许保持安静。" : "";
-            const inferred = tone ? "" : await decision.infer(
+            if (!verdict.allowed || state.blocked) return false;
+            const contactStyle = state.contactStyle + (decision.brief ? "\n主人偏好简短关心，只说一句。" : "");
+            const inferred = !state.allowImplicit ? "" : await decision.infer(
                 evidence => require("./ai/memoryJudge").judgeFollowUp(analysis, evidence),
                 require("./services/memory").isSensitive,
             );
-            const extensionHint = !inferred && decision.state.events && !decision.prompt && !tone && ownerLocal
+            const relationOwner = ownerIdentity.getOwnerKey();
+            const companion = !inferred && !decision.prompt && state.allowImplicit && ownerLocal && relationOwner
+                ? require("./relationship").companionTopic(require("./db/dbStorage").getDb(), history) : undefined;
+            const extensionHint = !companion && !inferred && state.allowEventHint && !decision.prompt && ownerLocal
                 ? environment.hint(recentTurns, Date.now(), hintContext) : undefined;
             const occurredAt = Date.now();
             const conversationContext = buildConversationContext({
@@ -239,7 +247,7 @@ function createServer() {
                     ...conversationContext,
                     messages: [{
                         role: "system",
-                        content: require("./services/reply/persona").buildPersonaBlock(getBasePersona()) + require("./services/reply/charter").buildCharter() + "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。\n不要 JSON、不要引号、不要解释、不要提到内部机制。" + tone + inferred + decision.style + decision.prompt + (extensionHint?.prompt || ""),
+                        content: require("./services/reply/persona").buildPersonaBlock(getBasePersona()) + require("./services/reply/charter").buildCharter() + "\n\n请只输出你要说的话本身（一到两句，口语化）。如果实在没话说，只输出 SKIP 三个字母。\n不要 JSON、不要引号、不要解释、不要提到内部机制。" + contactStyle + inferred + decision.prompt + (companion?.prompt || "") + (extensionHint?.prompt || ""),
                     }],
                 },
                 profile,
@@ -251,9 +259,9 @@ function createServer() {
                     temperature: 0.9,
                 }),
             });
-            if (extensionHint && !extensionHint.consume()) return false;
             const text = (completion.choices?.[0]?.message?.content || "").trim();
             if (!text || /^SKIP$/i.test(text)) {
+                companion?.defer();
                 console.log("[presence] 她决定这轮不说话（SKIP）uid=" + uid);
                 return false;
             }
@@ -266,19 +274,25 @@ function createServer() {
                 console.warn("[presence] 查不到本机主人，这轮搭话放弃");
                 return false;
             }
-            const fresh = await loadHistory(6);
+            const fresh = await loadHistory(500);
             if (ownerLocal && localSession.currentSessionIdSync() !== localSessionId) return false;
-            const freshSignal = environment.ownerSignal(fresh.map(row => ({ role: row.role, at: row.timestamp, content: row.content })));
+            const updated = environment.ownerState(fresh, { settings: decision.state, mood, behavior: currentBehavior(), ownerLocal: ownerLocal });
+            if (!stillAppropriate(state, updated, !!inferred || !!companion, !!extensionHint)) return false;
             const finalVerdict = decideOutreach({
                 event: { source: "presence", kind: "presence-delivery", privacy: "owner-private" },
                 audience, ...presenceSchedule.presenceDecisionContext(uid, Date.now()),
                 deviceQuiet: environment.quiet,
-                ownerQuiet: freshSignal === "quiet",
+                ownerQuiet: updated.ownerQuiet,
                 moodQuiet: mood === "quiet",
                 careBlocked: decision.blocked ? (decision.state.reason || true) : false,
             });
             if (!finalVerdict.allowed) return false;
-            return await decision.deliver(fresh, () => botManager.pushToOwnerPrivate(ownerKey, speech, { waitForAdapter: true }));
+            const sendCompanion = () => {
+              if (companion && relationOwner !== ownerIdentity.getOwnerKey()) return false;
+                if (extensionHint && !extensionHint.consume()) return false;
+                return botManager.pushToOwnerPrivate(ownerKey, speech, { waitForAdapter: true, care: true });
+            };
+            return await decision.deliver(fresh, () => companion ? companion.deliver(speech, sendCompanion) : sendCompanion());
         } catch (e) {
             console.warn("[presence] 主动搭话生成失败:", e?.message || e);
             return false;
@@ -290,6 +304,11 @@ function createServer() {
     });
 presenceSchedule.setFocusProvider(() => false); // 专注模式第二版接控制台设置
 presenceSchedule.setQuietProvider(() => require("./environment").environment.quiet);
+const routineCare = new (require("./care").Care)(kirariHomeDir);
+setInterval(() => {
+  try { routineCare.sampleScene(require("./environment").environment.scene()); }
+  catch { console.warn("[care] 场景统计暂不可用"); }
+}, 300000).unref();
 
     // 先停用旧账户的自动任务，再补齐唯一主人的任务。
     const { OWNER_UID, retireLegacyAutomaticJobs } = require("./services/ownerAutomaticJobs");

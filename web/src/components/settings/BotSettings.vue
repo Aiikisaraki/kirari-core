@@ -8,6 +8,7 @@
 //
 // 主人绑定（与桌宠版同一功能）：把某个 QQ 号设为「主人」后，该账号发来的消息
 // 会并进主对话（和控制台、桌宠版共用同一段聊天记录），不再是独立的机器人会话。
+import ReplyMediaPanel from "./ReplyMediaPanel.vue";
 import { ref, onMounted, onUnmounted } from "vue";
 import { api } from "../../api.js";
 
@@ -204,6 +205,7 @@ onUnmounted(() => {
           <span class="pill dim">{{ a.type === "qqofficial" ? "QQ官方" : "OneBot" }}</span>
           {{ a.type === "qqofficial" ? `AppID ${a.config?.appId || "（未填）"}` : a.config?.wsUrl || "（没填地址）" }}
         </div>
+        <ReplyMediaPanel v-if="!readonly" :adapter-id="a.id" :protocol="a.type" :owner="a.ownerAccount" />
         <div v-if="a.lastError" class="list-desc error">{{ a.lastError }}</div>
 
         <!-- 主人绑定：被设为 owner 的账号，消息并进主对话（与桌宠版同一功能） -->
@@ -256,6 +258,8 @@ onUnmounted(() => {
         <label class="field-label">AppID</label>
         <input v-model="editing.config.appId" placeholder="QQ 开放平台 AppID" />
 
+        <label class="field-label"><input v-model="editing.config.verified" type="checkbox" /> 已完成企业或个人实名认证，使用已认证频控额度</label>
+        <label class="field-label"><input v-model="editing.config.wakeup" type="checkbox" /> 主动关心仅在主人单聊互动后的 QQ 召回窗口发送</label>
         <label class="field-label">Client Secret</label>
         <input v-model="editing.config.clientSecret" type="password" placeholder="QQ 开放平台 Client Secret" />
         <p class="dim">在 QQ 开放平台创建机器人后填写；程序主动连官方 WSS，无需公网回调。</p>
