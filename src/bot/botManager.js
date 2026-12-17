@@ -528,6 +528,21 @@ function getAdapter(adapterId) {
  *
  * @returns {boolean|Promise<boolean>} 默认等待协议回执
  */
+/**
+ * 主人私聊的主动消息（关心、提醒、任务结果、组网转发）送达后写入主人主会话。
+ * 不写的话，主人引用回复时下一轮看不到自己在回答什么（2026-12-17 实机：她主动约
+ * 主人晚上打游戏，主人回「晚上没时间」，模型却接到了 9 天前的旧话题上）。
+ * 与入站「主人私聊并入主对话」用同一个会话 ID。失败只警告，不影响已经送达的消息。
+ */
+async function rememberOwnerOutgoing(text) {
+    try {
+        const sessionId = await localSession.ensureLocalSessionId({ quiet: true });
+        await sessionManager.saveMessage(sessionId, 'assistant', String(text || '').trim());
+    } catch (e) {
+        console.warn('[bot] 主动消息写入会话历史失败（已忽略）:', e?.message || e);
+    }
+}
+
 function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = true, care = false } = {}) {
     const key = String(ownerKey || '').trim();
     const body = String(text || '').trim();
@@ -550,7 +565,10 @@ function pushToOwnerPrivate(ownerKey, text, { waitForAdapter = true, care = fals
         if (!sendTo) continue;
         const delivery = Promise.resolve()
             .then(() => adapter.sendMessage({ isGroup: false, senderId: sendTo }, { text: body, images: [], proactive: true, care }))
-            .then(() => true)
+            .then(async () => {
+                await rememberOwnerOutgoing(body);
+                return true;
+            })
             .catch(error => {
                 console.warn("[bot] 主人私聊发送失败", adapterId, error?.message || error);
                 return false;
@@ -662,6 +680,7 @@ module.exports = {
     collectSkillPrompts,
     pushToUserSession,
     pushToOwnerPrivate,
+    rememberOwnerOutgoing,
     // 2026-11-20：按任意账号直发私聊，给客人自己的任务/提醒结果用。
     // 没有这条，客人的 workspace:/sub:: 任务结果一条都发不出去。
     pushToUserByAccount,

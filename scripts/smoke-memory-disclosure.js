@@ -395,6 +395,22 @@ async function main() {
   check('★ 群聊里跨池转述一律不注入',
     !String(inGroupBlk.block).includes('交往'), '');
 
+  // ── N. 与本轮话语无关的记忆最多带 3 条 ─────────────────────────────
+  section('N. 无关记忆的注入上限');
+  const capOwner = '6000000001';
+  const capCtx = { sessionId: `bot-a-private:${capOwner}`, counterpartId: capOwner, role: 'owner', uid: 1 };
+  for (const t of ['喜欢蓝色', '养了一只柯基', '在常州工作', '周六去爬山', '最近在学钢琴', '爱吃香菜']) {
+    await memory.remember({ content: `主人${t}`, scope: 'self', visibility: 'private' }, capCtx);
+  }
+  await memory.remember({ content: '主人喜欢玩黑神话悟空，想打虎先锋', scope: 'self', visibility: 'private' }, capCtx);
+  const cap = await memory.buildMemoryBlock(capCtx, '今晚打黑神话悟空吗');
+  const capItems = (cap.items || []).map((i) => JSON.stringify(i));
+  const capRelevant = capItems.filter((i) => /黑神话/.test(i));
+  const capIrrelevant = capItems.filter((i) => !/黑神话/.test(i));
+  check('与本轮相关的记忆被想起', capRelevant.length === 1, `${capRelevant.length} 条`);
+  check('与本轮无关的记忆不超过 3 条', capIrrelevant.length <= 3, `${capIrrelevant.length} 条`);
+  check('提示里写明记忆不代表对方此刻在做的事', /不代表对方此刻正在做/.test(String(cap.block)));
+
   // ── 收尾 ────────────────────────────────────────────────────────
   try {
     const dbStorage = require(path.join(ROOT, 'src/db/dbStorage'));

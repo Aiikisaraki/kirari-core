@@ -701,10 +701,10 @@ module.exports = {
     return moved;
   },
   getRecentMessages: async (sessionId, limit = 5) =>
-    db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?')
+    db.prepare('SELECT role, content, timestamp FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?')
       .all(sessionId, limit * 2)
       .reverse()
-      .map((m) => ({ role: m.role, content: parseStoredContent(m.content) })),
+      .map((m) => ({ role: m.role, content: parseStoredContent(m.content), timestamp: m.timestamp })),
   getApiToken: async (userid) => db.prepare('SELECT token, client_id, model, api_endpoint, search_key, search_endpoint, search_provider FROM api_tokens WHERE userid = ?').get(userid),
   getModelConfig: async (userid) => db.prepare('SELECT model, api_endpoint FROM api_tokens WHERE userid = ?').get(userid) || { model: 'gpt-5.4-mini', api_endpoint: '' },
   hasApiToken: async (userid) => !!db.prepare('SELECT 1 FROM api_tokens WHERE userid = ?').get(userid),
