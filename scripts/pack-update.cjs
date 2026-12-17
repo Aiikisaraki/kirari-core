@@ -4,7 +4,7 @@ const path = require("node:path");
 
 // Only replace packaged runtime entries. User data, models, settings and voices stay in place.
 const entries = ["bin", "lib", "commands", "behavior", "resources", "node_modules",
-    "voices.catalog.json", "package.json", "manifest.json"];
+    "voices.catalog.json", "package.json", "package-lock.json", "manifest.json"];
 function updatePack(home, id, prepare) {
     if (!/^[a-z0-9][a-z0-9._-]+$/.test(id)) throw Error("无效扩展 ID");
     const dest = path.join(home, "extensions", id);

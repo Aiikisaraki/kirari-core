@@ -87,6 +87,21 @@ function writeRaw(next) {
     notify();
 }
 
+/** 真正从 config.json 删除指定键。writeRaw 会把调用方没带的键合并回来，删键只能走这里。 */
+function dropConfigKeys(keys) {
+    if (!config || typeof config !== 'object') return;
+    let changed = false;
+    for (const k of keys) if (k in config) { delete config[k]; changed = true; }
+    if (!changed) return;
+    try {
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+    } catch (e) {
+        console.warn('[model-config] 写入 config.json 失败:', e instanceof Error ? e.message : String(e));
+        return;
+    }
+    notify();
+}
+
 /** 把 next 里认识的键覆盖到 current 上，current 的其余键（桌宠版私有字段）原样保留。 */
 function mergePreservingUnknown(current, next) {
     if (!current || typeof current !== 'object') return next;
@@ -448,8 +463,8 @@ function setBasePersona(value) {
     } catch (e) {
         console.warn('[model-config] 写 persona.md 失败:', e && e.message ? e.message : e);
     }
-    // 老字段跟着清（不留旧值，否则回退链会把刚删掉的人格读回来）
-    writeRaw({ ...config, basePersona: '' });
+    // 老字段跟着删（不留旧值，否则回退链会把刚删掉的人格读回来）；与桌宠端一致，不留空串键
+    dropConfigKeys(['basePersona']);
     return saved;
 }
 

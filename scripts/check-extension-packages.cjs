@@ -15,9 +15,9 @@ async function test() {
     const voice = path.resolve(process.argv[2] || path.join(__dirname,"../../kirari-ext-voice"));
     const bili = path.resolve(__dirname,"../../kirari-ext-bili");
     const grants = {};
-    for (const [src,files] of [[voice,["voices.catalog.json","node_modules"]],[bili,["commands","behavior"]]]) {
+    for (const [src,files] of [[voice,["voices.catalog.json","package-lock.json","node_modules"]],[bili,["commands","behavior","package-lock.json"]]]) {
         const archive = path.join(tmp,"pack.tar.gz");
-        const runtime = ["manifest.json","package.json","bin","lib",...files];
+        const runtime = ["manifest.json","package.json","bin","lib",...files].filter(f => fs.existsSync(path.join(src,f)));
         pack(src,runtime,archive);
         const manifest = JSON.parse(fs.readFileSync(path.join(src,"manifest.json")));
         const id = manifest.id;
@@ -25,6 +25,7 @@ async function test() {
         cli("install",archive);
         assert.ok(cli("status",id).includes(manifest.version));
         const dest = path.join(home,"extensions",id);
+        if (fs.existsSync(path.join(src,"package-lock.json"))) assert.ok(fs.existsSync(path.join(dest,"package-lock.json")),"package-lock.json 应随包安装");
         const user = path.join(dest,src === voice ? "voices" : "data");
         fs.mkdirSync(user);
         fs.writeFileSync(path.join(user,"keep.txt"),"before");

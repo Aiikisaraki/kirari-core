@@ -14,11 +14,19 @@ function install(file) {
     const names = tar(["-tzf",archive]).trimEnd().split(/\r?\n/);
     if (names.some(name => !entries.includes(name.split("/")[0]) ||
         name.includes("\\") || name.includes(":") || name.split("/").includes(".."))) throw Error("非运行时文件");
-    if (tar(["-tvzf",archive]).trimEnd().split(/\r?\n/).some(line => !/^[-d]/.test(line)))
-        throw Error("安装包只允许普通文件和目录");
+    // 符号链接只可能是 npm 在 node_modules/.bin 生成的快捷方式；暂存后统一移除，其它位置一律拒绝。
+    if (tar(["-tvzf",archive]).trimEnd().split(/\r?\n/).some(line => !/^[-dl]/.test(line)))
+        throw Error("安装包只允许普通文件、目录和依赖快捷方式");
     const manifest = parseManifest(JSON.parse(tar(["-xOzf",archive,"manifest.json"])));
     return updatePack(home, manifest.id, stage => {
         tar(["-xzf",archive,"-C",stage]);
+        fs.rmSync(path.join(stage,"node_modules",".bin"),{recursive:true,force:true});
+        (function walk(dir) {
+            for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+                if (entry.isSymbolicLink()) throw Error("安装包含不允许的符号链接：" + path.relative(stage,path.join(dir,entry.name)));
+                if (entry.isDirectory()) walk(path.join(dir,entry.name));
+            }
+        })(stage);
         const actual = parseManifest(JSON.parse(fs.readFileSync(path.join(stage,"manifest.json"),"utf8")));
         if (JSON.stringify(actual) !== JSON.stringify(manifest)) throw Error("清单不一致");
         if (actual.engine.launch === "host-node")

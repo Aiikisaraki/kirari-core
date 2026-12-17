@@ -81,6 +81,27 @@ try {
             })()
         `);
         docker("cp",archive,container+":/tmp/pack.tar.gz");
+        // npm ci 产物：node_modules/.bin 快捷方式 + package-lock.json，安装器应接受并移除 .bin
+        run("node","-e",`
+            const fs=require("node:fs"),cp=require("node:child_process");
+            fs.rmSync("/tmp/npm-like",{recursive:true,force:true});fs.mkdirSync("/tmp/npm-like");
+            cp.execFileSync("tar",["-xzf","/tmp/pack.tar.gz","-C","/tmp/npm-like"]);
+            fs.writeFileSync("/tmp/npm-like/package-lock.json","{}");
+            fs.mkdirSync("/tmp/npm-like/node_modules/demo-pkg",{recursive:true});
+            fs.writeFileSync("/tmp/npm-like/node_modules/demo-pkg/cli.js","");
+            fs.mkdirSync("/tmp/npm-like/node_modules/.bin",{recursive:true});
+            fs.symlinkSync("../demo-pkg/cli.js","/tmp/npm-like/node_modules/.bin/demo");
+            fs.symlinkSync("/etc/passwd","/tmp/npm-like/lib/escape");
+            const names = fs.readdirSync("/tmp/npm-like");
+            cp.execFileSync("tar",["-czf","/tmp/escape.tar.gz","-C","/tmp/npm-like",...names]);
+            fs.rmSync("/tmp/npm-like/lib/escape");
+            cp.execFileSync("tar",["-czf","/tmp/npm-like.tar.gz","-C","/tmp/npm-like",...names]);
+        `);
+        assert.throws(()=>run("node","scripts/ext-install.cjs","install","/tmp/escape.tar.gz"),/符号链接/);
+        run("node","scripts/ext-install.cjs","install","/tmp/npm-like.tar.gz");
+        assert.ok(!run("sh","-c","test -e " + home + "/extensions/" + pack + "/node_modules/.bin && echo present || echo stripped").includes("present"));
+        assert.ok(run("sh","-c","test -f " + home + "/extensions/" + pack + "/package-lock.json && echo kept").includes("kept"));
+        console.log("PASS npm-ci style archive: .bin stripped, package-lock kept, escaping symlink rejected");
         for(let i=0;i<2;i++) run("node","scripts/ext-install.cjs","install","/tmp/pack.tar.gz");
         run("node","scripts/ext-install.cjs","rollback",pack);
         stop();

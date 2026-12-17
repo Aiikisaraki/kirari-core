@@ -113,6 +113,20 @@ check('config.json 的老字段依然保留（跨版本安全）', cfgAfter.base
 const m2 = pf2.migrateFromConfig();
 check('第二次不再重复迁移', m2.migrated === false);
 
+section('保存人格会删除 config.json 的老字段（不留空串，与桌宠端一致）');
+reset();
+fs.writeFileSync(cfgPath, JSON.stringify({ basePersona: '旧字段里的人格', model: 'm' }, null, 2));
+delete require.cache[mcfPath];
+const mcf3 = require(mcfPath);
+mcf3.setBasePersona('直接保存的人格');
+const cfgSaved = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+check('老字段键已删除，而不是留空串', !('basePersona' in cfgSaved), JSON.stringify(cfgSaved.basePersona));
+check('其它配置不受影响', cfgSaved.model === 'm', String(cfgSaved.model));
+check('读回的是 persona.md 的内容', mcf3.getBasePersona() === '直接保存的人格');
+mcf3.setBasePersona('');
+const cfgCleared = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+check('恢复预设后老字段也不会回来', !('basePersona' in cfgCleared) && mcf3.getBasePersona() === '', JSON.stringify(cfgCleared));
+
 section('上限一致性：self_ops 不能比 persona.md 更严');
 // 2026-11-25 的教训：把 persona.md 打开到 20000，却漏了 selfOpsPolicy 里的 4000 校验，
 // 结果「从对话里改人格被拒」而「设置页/直接改文件可以」—— 半截状态比不改更让人困惑。

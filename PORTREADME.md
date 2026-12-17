@@ -639,7 +639,7 @@ payload 只接受以上四项。senderId 和 messageId 允许 1 到 128 个英�
 
 升级前停止目标扩展，确认没有其他宿主在使用同一安装目录。只安装可信归档。Core 安装命令以 KIRARI_HOME 为数据根，未设置时依次使用 PET_API_DATA_DIR 和用户目录下的 .kirari。
 
-- 安装使用 node scripts/ext-install.cjs install <tar.gz>。当前离线安装器接收根目录含 manifest.json 的平铺归档，入口为 bin/server.cjs。语音依赖必须匹配安装器所在的平台。清单和入口通过检查后才替换运行文件，不在安装时赋予扩展权限。
+- 安装使用 node scripts/ext-install.cjs install <tar.gz>。当前离线安装器接收根目录含 manifest.json 的平铺归档，入口为 bin/server.cjs。语音依赖必须匹配安装器所在的平台。清单和入口通过检查后才替换运行文件，不在安装时赋予扩展权限。归档可直接使用 npm ci 的产物：node_modules/.bin 下的快捷方式会在暂存阶段移除，package-lock.json 允许随包；其它任何位置的符号链接都会被拒绝。
 - 查看版本使用 node scripts/ext-install.cjs status <packId>。切回上一次脚本安装的运行文件使用 node scripts/ext-install.cjs rollback <packId>。完成后重新启动扩展并查看自检结果。脚本只保留一份前版，回滚也会交换备份。
 - 语音仓库本机安装使用 node scripts/install.mjs --target <数据根>，回滚追加 --rollback。安装前在暂存区运行自测。用户数据、音色与模型不随运行文件回退。
 - 运行文件替换出现异常时按相反顺序还原。若进程被强制中断或还原失败，保留 extension-backups/<packId>/updating，需核对 old、stage 和安装目录后再处理。Windows NSIS 使用独立的安装期暂存与失败还原逻辑，不提供脚本的前版切换功能。
@@ -695,3 +695,9 @@ node scripts/check-container.cjs kirari-core:local-acceptance --legacy
 | 产物 | release/acceptance 下 1.4.0 安装包与 win-unpacked 已按修复后的源码重建，未执行安装向导 |
 
 未覆盖范围：对话中改口称呼只在本会话内生效。对话后分析与偏好学习默认关闭，新会话仍按人格原文称呼；开启后经确认的称呼规则会进入普通对话提示。远端沙箱、真实平台账号、在线语音模型和 B 站业务仍需单独联调。本轮未提交、推送、发布或部署。
+
+### 2026-12-17 v1.5.1 修复
+
+- 扩展安装器接受 npm ci 直接产出的归档：移除 node_modules/.bin 快捷方式，允许 package-lock.json 随包，其它位置的符号链接仍拒绝。容器验收新增对应用例，并在逃逸符号链接场景下确认拒绝。
+- Core 保存人格时删除 config.json 的 basePersona 键，不再留空串，与桌宠端一致。writeRaw 会保留调用方未携带的键，因此删键走专用的 dropConfigKeys。
+- 部署记录：远端主实例由 1.3.6 升级到 1.5.x，升级前备份数据目录并沿用 Compose 文件备份惯例；语音与 B 站扩展随宿主升级，音色、识别模型与登录数据保留。沙箱与旧镜像在验收后清理。
