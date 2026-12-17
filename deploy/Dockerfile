@@ -56,6 +56,8 @@ ENV NODE_ENV=production \
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json server.js ./
 COPY src ./src
+COPY scripts/ext-install.cjs scripts/pack-update.cjs ./scripts/
+RUN command -v tar && node --check scripts/ext-install.cjs && node --check scripts/pack-update.cjs
 RUN node -e "const db = require('better-sqlite3')(':memory:'); db.exec('CREATE TABLE probe(n); INSERT INTO probe VALUES(1)'); require('node:assert/strict').equal(db.prepare('SELECT n FROM probe').pluck().get(), 1); db.close()"
 # 控制台静态页（app.js 检测到 web/dist/index.html 才会启用 /console）
 COPY --from=webbuild /web/dist ./web/dist

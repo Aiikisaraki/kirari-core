@@ -25,7 +25,7 @@ npm start
 
 ```bash
 curl http://127.0.0.1:9089/health
-# {"status":"ok","message":"虚拟桌宠服务运行正常","version":"0.8.1",...}
+# {"status":"ok","message":"虚拟桌宠服务运行正常","version":"1.4.0",...}
 ```
 
 起得来再往下走。起不来的常见原因见 [常见问题](#常见问题)。
@@ -127,13 +127,17 @@ sudo ./deploy/install-service.sh
 
 ## B. Docker
 
+**已有容器请在升级前确认实际数据根。** 旧版 Compose 虽然挂载了 /app/data，但未显式指定 KIRARI_HOME。若旧容器日志显示数据根位于 /root/.kirari 或其他容器内路径，先停止写入，备份并核对该目录中的数据库、配置及扩展，再迁入持久卷。不要先删除或重建旧容器。新版 Compose 将数据根固定在 /app/data，未配置 ADMIN_PASSWORD 时控制台管理接口返回 503。
+
+以下命令从 kirari-core 根目录执行。
+
 ```bash
 # 先构建组网层（Docker 构建只取它的 dist，不会替它编译）
 cd ../kirari-net && npm install && npm run build && cd -
 
-cp .env.example .env       # 改 BIND_ADDR / PORT / BOT_TOKEN / SESSION_SECRET
-docker compose -f deploy/docker-compose.yml up -d
-docker compose -f deploy/docker-compose.yml logs -f
+cp .env.example .env       # 设置 BOT_TOKEN、SESSION_SECRET，使用控制台时另设 ADMIN_PASSWORD
+docker compose --env-file .env -f deploy/docker-compose.yml up -d
+docker compose --env-file .env -f deploy/docker-compose.yml logs -f
 ```
 
 镜像构建需要 `../kirari-net` 参与（compose 里用 `additional_contexts` 挂进去，
@@ -143,7 +147,7 @@ docker compose -f deploy/docker-compose.yml logs -f
 ```bash
 docker buildx build \
   --build-context kirari_net=../kirari-net \
-  -f deploy/Dockerfile -t kirari-core:0.8.1 ..
+  -f deploy/Dockerfile -t kirari-core:1.4.0 .
 ```
 
 **安全提醒**：服务器上建议把端口绑定改成 `127.0.0.1`（在 `.env` 里设 `BIND_ADDR=127.0.0.1`），

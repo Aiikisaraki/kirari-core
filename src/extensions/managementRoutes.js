@@ -13,7 +13,7 @@ module.exports = function registerExtensionManagement(app, requireAdmin) {
       res.status(400).json({ message: error.code ? '读写扩展配置失败，请检查文件权限' : error.message });
     }
   };
-  app.get('/api/extensions/inventory', route(host => host.inventory()));
+  app.get('/api/extensions/inventory', route(host => host.diagnose()));
   app.post('/api/extensions/resources', (req, res) => {
     res.set('Cache-Control', 'no-store');
     return route(async (host, input) => {

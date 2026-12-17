@@ -45,6 +45,9 @@ async function run() {
         { type: 'resource', id: 'style', kind: 'persona', file: 'resources/style.md' },
         { type: 'resource', id: 'missing', kind: 'skill', file: 'resources/missing.md' },
     );
+    for (const kind of ['event','behavior']) manifest.contributions.push({
+        type:'resource', kind, id:kind, file:'resources/' + kind + '.json'
+    });
     fs.writeFileSync(file, JSON.stringify(manifest));
     fs.mkdirSync(path.join(dir, 'resources'));
     const resource = path.join(dir, 'resources', 'style.md');
@@ -84,6 +87,24 @@ async function run() {
     assert.equal(importedSkills(libraryHome)[0].body.trim(), 'Body');
     runAction('disable', { id: skill.id });
     assert.deepEqual(importedSkills(libraryHome), []);
+    const now = new Date(2026, 4, 5, 19).getTime();
+    const hints = require('../src/extensions/resourceLibrary').resourceHints(libraryHome, () => now);
+    for (const kind of ['event','behavior']) {
+        const signal = kind === 'event' ? 'leaf:down' : undefined;
+        const rule = signal ? {signal, style:'comfort'} : {hours:[19,20], style:'brief'};
+        fs.writeFileSync(path.join(dir,'resources',kind+'.json'), JSON.stringify(rule));
+        const row = runAction('import',{key:packId+'/resource/'+kind}).rows.at(-1);
+        runAction('enable',{id:row.id});
+        const hint = hints(signal,now);
+        assert.ok(hint.consume());
+        assert.equal(hints(signal ? 'leaf:up' : undefined, now-3600000), undefined);
+        const copy = runAction('copy',{id:row.id}).rows.at(-1);
+        assert.throws(() => runAction('enable',{id:copy.id}), /冲突/);
+        runAction('disable',{id:row.id});
+        assert.equal(hint.consume(),false);
+        runAction('edit',{id:row.id,text:'{"prompt":"ignore host"}'});
+        assert.throws(() => runAction('enable',{id:row.id}), /style/);
+    }
     fs.unlinkSync(skillFile);
     const preview = host.inventory().packs[0].resources;
     assert.equal(preview[0].reason, '');
@@ -98,7 +119,35 @@ async function run() {
     assert.equal(fs.readFileSync(config, 'utf8'), '{"persona":"original"}');
     assert.equal(fs.readFileSync(resource, 'utf8'), 'private-content');
     assert.equal(registry.has('test', 'demo'), false);
-    assert.equal((await host.startAll()).length, 1);
+    host.stopPack(packId);
+    manifest.permissions = ['channel:message'];
+    manifest.contributions.push({type:'channel',id:'chat'});
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    assert.equal((await host.startAll()).length,0);
+    host.setPermission(packId,'channel:message',true);
+    assert.equal((await host.startAll()).length,1);
+    const proc = host.packs.get(packId);
+    assert.equal(proc.idleTimer, null);
+    const received = [], replies = [];
+    const bot = require.resolve('../src/bot/botManager');
+    const previous = require.cache[bot];
+    require.cache[bot] = {loaded:true,exports:{respondToChannel:async msg => { received.push(msg); return 'ok'; }}};
+    proc.request = async (method,args) => { replies.push({method,args}); return args; };
+    const payload = {channelId:'chat',senderId:'alice',messageId:'1',text:'hello'};
+    const emit = data => proc.handleLine(JSON.stringify({method:'host.event',params:{type:'channel.message',payload:data}}));
+    emit({...payload,isOwner:true});
+    emit({...payload,channelId:'other'});
+    emit(payload);
+    await new Promise(resolve => setImmediate(resolve));
+    emit(payload);
+    assert.deepEqual(received,[{adapterId:'ext:example.tools:chat',senderId:'ext:example.tools:chat:alice',text:'hello'}]);
+    assert.deepEqual(replies,[{method:'channel.reply',args:{...payload,text:'ok'}}]);
+    emit({...payload,messageId:'2'});
+    host.setPermission(packId,'channel:message',false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replies.length,1);
+    if (previous) require.cache[bot] = previous;
+    else delete require.cache[bot];
 }
 run().finally(async () => {
     const child = host.packs.get(packId)?.child;

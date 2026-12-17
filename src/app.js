@@ -225,12 +225,13 @@ function createServer() {
             const inferred = !state.allowImplicit ? "" : await decision.infer(
                 evidence => require("./ai/memoryJudge").judgeFollowUp(analysis, evidence),
                 require("./services/memory").isSensitive,
+                async id => ownerLocal && ownerIdentity.isOwnerLocalSession(id) ? sessionManager.getSessionMessages(id, 500) : [],
             );
             const relationOwner = ownerIdentity.getOwnerKey();
             const companion = !inferred && !decision.prompt && state.allowImplicit && ownerLocal && relationOwner
                 ? require("./relationship").companionTopic(require("./db/dbStorage").getDb(), history) : undefined;
             const extensionHint = !companion && !inferred && state.allowEventHint && !decision.prompt && ownerLocal
-                ? environment.hint(recentTurns, Date.now(), hintContext) : undefined;
+                ? environment.hint(recentTurns, Date.now(), hintContext, require("./extensions/resourceLibrary").resourceHints(kirariHomeDir)) : undefined;
             const occurredAt = Date.now();
             const conversationContext = buildConversationContext({
                 sessionId: "presence:" + String(uid),

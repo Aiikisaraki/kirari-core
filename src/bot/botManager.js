@@ -645,6 +645,11 @@ async function pushToUserByAccount(account, text) {
 }
 
 module.exports = {
+    async respondToChannel({ adapterId, senderId, text }) {
+        const reply = await handleIncoming({}, { adapterId, senderId, text, isGroup: false, images: [],
+            conversationKey: "private:" + senderId }, null);
+        return reply?.speech;
+    },
     readAdapters,
     writeAdapters,
     applyConfig,

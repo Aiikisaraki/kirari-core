@@ -24,7 +24,7 @@ function schedule(session, uid) {
                 if (model) return require("./ai/memoryJudge").analyzeCareTurn(model, input);
                 ctx = await connection.createConnectionAiContext(uid);
                 return require("./ai/memoryJudge").analyzeCareTurn(ctx, input);
-            }, require("./services/memory").isSensitive, valid);
+            }, require("./services/memory").isSensitive, valid, session);
         } catch {
             console.warn("[care] 对话后分析未完成");
         } finally {

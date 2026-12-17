@@ -7,7 +7,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const { EXTENSION_API_VERSION, ALLOWED_PERMISSIONS, parseManifest, validateHello,
-  inspectResources, validateCapabilityList, EXTENSION_METHODS } = require('./protocol');
+  inspectResources, validateCapabilityList, monitorExtension, capabilitySignature, ExtensionRecovery, serviceProbe, checkBindings, hasChannel, ChannelBridge, EXTENSION_METHODS } = require('./protocol');
 const { normalizeSettingsSchema, validateSettingsValues } = require('./settingsSchema');
 
 function readSettingsFile(rootDir) {
@@ -92,6 +92,7 @@ class ExtensionProcess {
     this.seq = 0;
     this.idleTimer = null;
     this.disposed = false;
+    this.recovery = new ExtensionRecovery();
     this.lastError = '';
   }
 
@@ -99,7 +100,8 @@ class ExtensionProcess {
     return this.manifest.id;
   }
 
-  ensureStarted(timeoutMs = 10000) {
+  ensureStarted(timeoutMs = 10000, recovering = false) {
+    if (!recovering && this.recovery.status) return Promise.reject(new Error(this.recovery.status));
     if (this.disposed) return Promise.reject(new Error('pack unloaded'));
     if (this.starting) return this.starting;
     if (this.child && !this.child.killed) return Promise.resolve();
@@ -134,7 +136,10 @@ class ExtensionProcess {
       });
       child.on('exit', (code) => {
         if (this.child !== child) return;
+        clearTimeout(this.idleTimer);
+        this.endMonitor?.();
         this.lastError = 'unexpected exit';
+        this.recovery.failed();
         this.onHealth?.(true);
         this.log.warn('[ext] ' + this.packId + ' exited code=' + code);
         this.failAll('extension process exited (' + this.packId + ')');
@@ -142,6 +147,7 @@ class ExtensionProcess {
       });
       child.on('error', (err) => {
         if (this.child !== child) return;
+        this.endMonitor?.();
         this.lastError = 'spawn failed';
         this.log.warn('[ext] ' + this.packId + ' spawn failed: ' + err.message);
         this.failAll('extension spawn failed (' + this.packId + ')');
@@ -169,9 +175,24 @@ class ExtensionProcess {
         userDataDir: this.dir,
         ...(Object.keys(settings).length ? { settings } : {}),
       }, timeoutMs)
-        .then(reply => {
+        .then(async reply => {
           validateHello(this.manifest, reply);
-          if (this.child !== child) throw new Error("扩展握手已取消");
+          if (this.toolSignature !== undefined) {
+            const result = await this.request(EXTENSION_METHODS.capabilityList, null, 10000);
+            if (capabilitySignature(validateCapabilityList(this.manifest, result)) !== this.toolSignature)
+              throw new Error("扩展工具接口已变化，请手动重启");
+          }
+          if (this.child !== child || this.disposed) throw new Error("扩展握手已取消");
+          this.endMonitor?.();
+          this.endMonitor = monitorExtension(reply, () => this.pending.size > 0,
+            () => this.request(EXTENSION_METHODS.ping, null, 5000),
+            () => { if (this.child === child && !this.disposed) child.kill("SIGKILL"); });
+          this.probe = serviceProbe(reply, (method, params, timeout) => {
+            if (this.child !== child || child.killed || this.disposed) throw new Error("进程已变更");
+            return this.request(method, params, timeout);
+          });
+          if (this.onChannel && hasChannel(this.manifest)) this.notify(EXTENSION_METHODS.channelReady, {});
+          this.recovery.started();
           this.idle = false;
           if (this.lastError) this.onHealth?.(false);
           this.lastError = "";
@@ -183,7 +204,14 @@ class ExtensionProcess {
           reject(e);
         });
     });
-    this.starting = this.starting.finally(() => {
+    this.starting = this.starting.catch(error => {
+      if (!this.disposed) {
+        this.lastError = "startup failed";
+        this.recovery.failed();
+        this.onHealth?.(true);
+      }
+      throw error;
+    }).finally(() => {
       this.starting = null;
     });
     return this.starting;
@@ -206,6 +234,10 @@ class ExtensionProcess {
       msg = JSON.parse(line);
     } catch {
       this.log.warn('[ext:' + this.packId + '] non-JSON output ignored (log to stderr)');
+      return;
+    }
+    if (msg?.method === EXTENSION_METHODS.event && msg.params?.type === 'channel.message') {
+      this.onChannel?.(msg.params.payload);
       return;
     }
     if (typeof msg.id === 'number') {
@@ -243,8 +275,9 @@ class ExtensionProcess {
   /** 空闲回收：一段时间没请求就把进程收掉，下次自动拉起。 */
   touch() {
     if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (hasChannel(this.manifest)) return;
     const idle = this.manifest.engine.idleTimeoutMs || 5 * 60 * 1000;
-    this.idleTimer = setTimeout(() => { this.idle = true; this.stop(); }, idle);
+    this.idleTimer = setTimeout(() => { this.recovery.sleep(); this.idle = true; this.stop(); }, idle);
     if (this.idleTimer.unref) this.idleTimer.unref();
   }
 
@@ -261,6 +294,7 @@ class ExtensionProcess {
   }
 
   stop() {
+    this.endMonitor?.();
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -398,6 +432,7 @@ class ExtensionHost {
           const result = await proc.request(EXTENSION_METHODS.capabilityList, null);
           if (proc.disposed) continue;
           const tools = validateCapabilityList(item.manifest, result);
+          proc.toolSignature = capabilitySignature(tools);
           const registry = require("../capabilities/registry");
           for (const tool of tools) {
             const count = registry.registerGlobal([{
@@ -414,11 +449,29 @@ class ExtensionHost {
           }
         }
         this.packs.set(proc.packId, proc);
+        const bridge = new ChannelBridge(item.manifest);
+        proc.onChannel = payload => {
+          const child = proc.child;
+          const current = () => child && !proc.starting && !child.killed && !proc.disposed && proc.child === child && this.packs.get(proc.packId) === proc;
+          if (!current()) return;
+          void bridge.receive(payload, msg => require("../bot/botManager").respondToChannel(msg),
+            async response => current() ? proc.request(EXTENSION_METHODS.channelReply, response, 15000) : undefined)
+            .catch(() => this.log.warn("[ext] 协议端消息处理失败 " + proc.packId));
+        };
+        if (hasChannel(item.manifest)) proc.notify(EXTENSION_METHODS.channelReady, {});
         proc.onHealth = failed => {
           for (const [key, owner] of this.services) {
             if (owner === proc) this.changes.update(key, failed);
           }
         };
+        proc.recovery.enable(async () => {
+          const found = discover(this.rootDir).filter(pack => !pack.error && pack.manifest.id === proc.packId);
+          if (this.packs.get(proc.packId) !== proc || proc.disposed || found.length !== 1 ||
+              found[0].dir !== item.dir || JSON.stringify(found[0].manifest) !== JSON.stringify(item.manifest) ||
+              !this.inventory().packs.some(pack => pack.id === proc.packId && !pack.reasons.length) ||
+              missingPermissions(item.manifest, this.rootDir).length) throw new Error("恢复条件已变化");
+          await proc.ensureStarted(10000, true);
+        });
         if (target && !restart) proc.onHealth(false);
         this.log.info('[ext] loaded ' + proc.packId + '@' + item.manifest.version);
       } catch (e) {
@@ -452,6 +505,15 @@ class ExtensionHost {
     } finally {
       this.changing.delete(id);
     }
+  }
+
+  async diagnose() {
+    const report = this.inventory();
+    const services = await checkBindings(report.services, id => {
+      const proc = this.packs.get(id);
+      return proc?.child && !proc.child.killed && !proc.disposed && !proc.starting ? proc.probe : undefined;
+    });
+    return { ...report, services };
   }
 
   inventory() {
@@ -501,7 +563,7 @@ class ExtensionHost {
           reasons.push("请检查授权和提供者配置");
         }
       }
-      const state = !active ? "未启动" : active.error ? "异常" : active.idle ? "休眠" :
+      const state = !active ? "未启动" : active.error ? (this.packs.get(id)?.recovery.status || "异常") : active.idle ? "休眠" :
         active.running ? "运行中" : "未运行";
       return { id, name, version: error ? undefined : version, keys, resources, state, reasons, active: !!active };
     });
@@ -516,6 +578,8 @@ class ExtensionHost {
             active.idle ? "idle" : active.running ? "running" : "stopped";
         const candidates = packs.filter(pack => pack.keys.includes(key) && (!selected || pack.id === selected));
         const reasons = new Set();
+        const recovery = provider && this.packs.get(provider)?.recovery.status;
+        if (recovery) reasons.add(recovery);
         if (!choices) reasons.add("提供者配置不可读");
         if (selected && !candidates.length) reasons.add("未发现指定提供者的服务声明");
         if (provider && selected && provider !== selected) reasons.add("当前绑定与指定提供者不一致");
@@ -718,6 +782,7 @@ class ExtensionHost {
       }
     }
     proc.disposed = true;
+    proc.recovery.cancel();
     if (proc.registeredTools) require("../capabilities/registry").unregisterExtension(proc.packId);
     proc.stop();
   }

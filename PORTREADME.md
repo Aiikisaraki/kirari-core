@@ -384,7 +384,7 @@ wscat -c "ws://127.0.0.1:9089/ws?token=<builtin-token>"
 
 kind=mcp 的副本正文为标准 MCP JSON（单个服务）。rows 对其附带 summary（仅 host 或命令名与参数个数，不含密钥）；view 把 env、headers 与 URL 查询参数的值显示为 `••••••`，edit 保存时还原保持掩码的字段。启用 MCP 副本必须另传 `allowRun: true`，否则不启动。启用的副本只在运行时以 `import-<副本 UUID>` 合并进 MCP 配置，不写回 mcp.json；启用状态或配置变化时自动重连并刷新已注册工具。原生 mcp.json、副本源文件与停用后的副本内容都保持不变。
 
-kind=memory 的副本正文为标准 JSON `{"category":"background|fictional|shared","content":"..."}`，正文最长 20000 字符。rows 附带 summary（插件背景 / 虚构人格经历 / 真实共同记忆（仅主人私聊））。启用的记忆素材不会写入 memories 表，而是在构建对话记忆段时注入：插件背景与虚构人格经历可用于所有场合，真实共同记忆只在已确认主人私聊时注入，群聊与联系人一律看不到；注入内容带类别提示与来源键、版本、标题，并有条数和总长度上限。删除副本只停止该素材的注入，不改动主人已有记忆或来源文件；来源包移除后副本照常保留。事件、主动行为两类目前仍只保存文本副本。
+kind=memory 的副本正文为标准 JSON `{"category":"background|fictional|shared","content":"..."}`，正文最长 20000 字符。rows 附带 summary（插件背景 / 虚构人格经历 / 真实共同记忆（仅主人私聊））。启用的记忆素材不会写入 memories 表，而是在构建对话记忆段时注入：插件背景与虚构人格经历可用于所有场合，真实共同记忆只在已确认主人私聊时注入，群聊与联系人一律看不到；注入内容带类别提示与来源键、版本、标题，并有条数和总长度上限。删除副本只停止该素材的注入，不改动主人已有记忆或来源文件；来源包移除后副本照常保留。
 
 ### 插件设置
 
@@ -577,3 +577,121 @@ POST /api/care/preferences 传入 `{"semantic":"pending"}` 仅读取候选，不
 开启 afterChat 和 relationships 后，本机主人对话分析可返回 threads，按原话连续短话题和时间记录 started、progress、blocked、paused、done、dropped。最多 24 个话题，每个最多 24 个进展点，读取时过滤超过 60 天的记录。设置页 POST /api/care 传 forgetThread 话题名和 at 最新时间可清除，关闭学习或对话后分析清空话题。
 
 额外开启 implicit 后，跨日且能在主人历史中复核的进行中话题可参与关心判断。最近更新需距今 1 至 14 天，发送后需有新进展且至少间隔 7 天。手动授权的同名陪伴话题优先沿用其独立规则。
+
+### 话题合并、进展修正与续聊
+
+主人在主动关心设置里选定保留的话题。POST /api/care 传入 editThread 对象，含 topic 和 at，合并时另传 merge 和 mergeAt，分别对应目标话题名和最新时间。修正时传 stage，遗忘时传 forget 为 true。合并保留目标状态、两边最近的关心时间和别名，移除旧的待跟进事项。旧页面提交冲突时刷新重试。
+
+新进展保存本机会话引用和原话摘要哈希。跨日主动关心只在可核对两天直接原话时参与判断，最多查八个主人会话，每个最近 500 条。历史无会话引用的记录仅在当前会话核对。主人修正和指代推测不增加直接证据天数。14 天未更新时仅按名称回顾，满 60 天在读取时清除对应记录。续聊摘要限近期四个话题。
+
+### 扩展事件和行为规则
+
+导入后默认停用。旧的自由文本副本可保留，启用前需编辑为下列 JSON 格式。每份规则只能包含示例中的两个字段。
+
+- event 示例 `{"signal":"leaf:down","style":"brief"}`。支持 leaf、host、speech.stt、speech.tts、bili.explore 加 :up 或 :down，以及 social.request、social.friend、social.poke、social.recall、social.group。
+- behavior 示例 `{"hours":[19,20],"style":"listen"}`。小时使用宿主本地时间，取 0 到 23 的整数。
+- style 可选 listen（倾听）、comfort（安慰）、brief（简短）或 share（分享）。同一事件或重叠小时只能启用一份。若冲突，先停用旧副本再启用新副本。
+- 规则仅调整现有主动关心的表达。符合上下文的待处理事件优先于时段规则。仍需通过主人本地会话、勿扰和关心决策检查，发送前重新核对规则。不会额外创建定时任务或执行自由文本指令。
+
+### 扩展协议端的联系人文本私聊
+
+在 contributions 中声明 `{"type":"channel","id":"chat","title":"聊天"}`，并在 permissions 中申请 `channel:message`。授权、启动和注册成功后，宿主保持进程常驻并发送 channel.ready 通知。扩展此时可以通过标准输入输出上的 JSON-RPC 2.0 通知上报消息。
+
+```json
+{"jsonrpc":"2.0","method":"host.event","params":{"type":"channel.message","payload":{"channelId":"chat","senderId":"alice","messageId":"m1","text":"你好"}}}
+```
+
+payload 只接受以上四项。senderId 和 messageId 允许 1 到 128 个英文字母、数字、点、下划线或连字符。正文最多 4096 个 UTF-16 代码单元。宿主按包、协议端和发送者隔离联系人会话，不接受主人身份或群聊字段。宿主通过 channel.reply 请求回传相同三个标识及回复 text，扩展以 `{"messageId":"m1"}` 作为 result 确认。
+
+每个运行实例保留最近 1024 个已受理的消息键，同一联系人处理期间的新消息以及超过四个并发的消息会被丢弃。重启后去重记录清空。扩展应自行排队，宿主不会自动重试。撤销权限会停用扩展并阻止待发回复。
+
+### 只读服务自检
+
+扩展可在 host.hello 的 result 中增加 `"serviceChecks":["speech.tts","speech.stt"]`。仅列出支持无副作用自检的服务 ID。旧包可以省略该字段。桌宠和 Core 的扩展清单与主人私聊 extensions 查询会检查已绑定、正在运行且无绑定冲突的服务，跳过休眠实例。Core 的 `GET /api/extensions/inventory` 仍需管理员权限，services 各项新增 health 显示文本。
+
+宿主通过 service.call 发送 `{"serviceId":"speech.stt","method":"health","params":{"args":[]}}`，超时 2 秒。返回示例为 `{"serviceId":"speech.stt","status":"missing"}`。同一实例同一服务的并发检查共用请求。扩展不得联网、写入、启动推理或返回用户数据。
+
+| status | 含义 |
+| --- | --- |
+| local | 发现本地模型文件，尚未验证推理 |
+| online | 在线配置通过本地校验，尚未验证连接和鉴权 |
+| external | 外部服务的本地接口响应正常，尚未验证联网与登录 |
+| disabled | 功能已关闭 |
+| missing | 缺少本地模型或音色库 |
+| incomplete | 在线配置不完整或地址无效 |
+| dependency | 缺少本地运行依赖 |
+
+宿主仅展示固定文案。未知状态、错误服务 ID、超时或进程切换均不作为成功。自检不授予权限，也不替代业务调用。
+
+跨仓离线验收可在桌宠仓库中设置 KIRARI_ECOSYSTEM_ROOT 为包含 kirari-core、kirari-ext-voice、kirari-ext-bili 的可信源码父目录，再执行 `node node_modules/vitest/vitest.mjs run electron/extensions/ecosystem.spec.ts`。测试使用临时扩展目录和独立授权，验证真实子进程、普通服务调用、配置热更新及撤权。
+
+### 意外退出与恢复
+
+只有成功注册的扩展会自动恢复。进程意外退出或休眠唤醒失败后，宿主按 1、3、10 秒依次等待，最多尝试三次。每次等待从上一次失败开始计算，握手时间另计。连续运行满 60 秒后再崩溃，重试次数重新计算。正常休眠不触发重启，停用、撤权和宿主退出会取消恢复。
+
+每次恢复前检查清单、入口、授权与提供者冲突。握手时重新确认协议版本、包身份和已注册工具接口。接口变化需要手动重启以重新注册。恢复沿用原服务绑定，不重放失败请求。等待和暂停期间，调用立即返回恢复状态。扩展管理页刷新后可查看状态，修复问题后可点击重启。
+
+本地模型缺失、在线服务不可用或单次业务请求失败均不会导致进程重启。使用扩展自检和对应的业务日志排查这些问题。
+
+### 心跳、升级与离线验收
+
+支持心跳的扩展在 host.hello 响应中声明 heartbeat 为 true，并在 host.ping 返回 {"ok":true}。桌宠和 Core 在无待处理 RPC 时每隔 15 秒发起检查，每次等待最多 5 秒。两次连续失败且进程没有待处理调用时结束该进程，随后走有限次数的自动恢复流程。心跳不会延长闲置时间。旧扩展未声明心跳时沿用退出检测。业务请求持续排队或单个业务方法挂起但心跳正常时，依赖业务超时处理。
+
+升级前停止目标扩展，确认没有其他宿主在使用同一安装目录。只安装可信归档。Core 安装命令以 KIRARI_HOME 为数据根，未设置时依次使用 PET_API_DATA_DIR 和用户目录下的 .kirari。
+
+- 安装使用 node scripts/ext-install.cjs install <tar.gz>。当前离线安装器接收根目录含 manifest.json 的平铺归档，入口为 bin/server.cjs。语音依赖必须匹配安装器所在的平台。清单和入口通过检查后才替换运行文件，不在安装时赋予扩展权限。
+- 查看版本使用 node scripts/ext-install.cjs status <packId>。切回上一次脚本安装的运行文件使用 node scripts/ext-install.cjs rollback <packId>。完成后重新启动扩展并查看自检结果。脚本只保留一份前版，回滚也会交换备份。
+- 语音仓库本机安装使用 node scripts/install.mjs --target <数据根>，回滚追加 --rollback。安装前在暂存区运行自测。用户数据、音色与模型不随运行文件回退。
+- 运行文件替换出现异常时按相反顺序还原。若进程被强制中断或还原失败，保留 extension-backups/<packId>/updating，需核对 old、stage 和安装目录后再处理。Windows NSIS 使用独立的安装期暂存与失败还原逻辑，不提供脚本的前版切换功能。
+
+#### 2026-12-17 本地验收矩阵
+
+| 场景 | 验收结果 |
+| --- | --- |
+| 桌宠与 Core 真实子进程 | 崩溃恢复、撤权取消、无响应替换均通过 |
+| 旧版协议 | 缺少 heartbeat 时不发心跳，未声明 serviceChecks 时不发自检请求 |
+| 语音 0.2.0、B 站 0.5.0 | Windows 本机 Node 24 下归档安装、同版覆盖、回滚、数据保留及 API 999 拒绝通过 |
+| 语音 Windows EXE | 构建通过，解包后运行文件握手和服务检查通过，未执行安装向导及注册表操作 |
+| Docker 与在线服务 | 本轮未完成容器内实装或真实外部服务联调 |
+
+复验时在 Core 运行 node scripts/check-extension-packages.cjs [语音运行文件目录]。使用同级 B 站仓库及指定语音目录，默认读取同级语音仓库。双宿主无响应测试同时设置 KIRARI_LONG_CHECK=1 和 KIRARI_ECOSYSTEM_ROOT 后执行前述 ecosystem.spec.ts。
+
+### 2026-12-17 整体集成验收
+
+本轮使用六个仓库的本地工作区，未发布镜像或替换远端服务。此前扩展单项验收缺少的 Docker 实装已在本机补测。**升级旧部署前请先核对日志中的数据根并备份实际数据，详见 [Docker 升级说明](deploy/README.md#b-docker)。**
+
+| 验收面 | 本轮结果 |
+| --- | --- |
+| 主人、联系人与历史数据 | 临时 SQLite 验证身份隔离、记忆更正与迁移、旧账户与历史任务并存、重复调度保护 |
+| 人格和关心决策 | 两端人格文案一致，场景、偏好、关系记忆、话题延续和勿扰规则回归通过。实际大模型的陪伴体验需单独评估 |
+| 消息协议 | 通过本机 WebSocket 与 HTTP 回环验证 OneBot 私聊、群聊关闭、QQ C2C 重复事件、回复关联与回执。使用模拟平台，未向真实账号发送 |
+| 组网 | Net b158f69 的 37 项测试通过，包含配对、配置回执、场景清除、断线恢复和跨节点工具调用 |
+| 扩展 | 桌宠和 Core 在无包、仅语音、仅 B 站、双包四种组合下通过检查。真实子进程崩溃、挂起和撤权通过 |
+| 桌宠 | 1.4.0 Windows x64 安装包生成及归档校验通过，未执行安装向导。打包后 Electron 42.7.0 已加载 SQLite、Net、Agent |
+| 容器 | 使用发布 Dockerfile 在本机构建 Core 1.4.0，检查两份 Compose 配置。无外网容器按各自数据根挂临时卷，重建后会话可回读且仅一条，扩展保留。验证控制台双入口、管理员关闭及未授权状态、授权后扩展清单与 B 站归档回滚 |
+
+复验命令从 Core 仓库根目录执行。先在同级 kirari-net 构建 dist。容器检查需同级 kirari-ext-bili 仓库。检查脚本读取 Compose 的卷和存储配置，使用临时口令及独立容器，不启动现有 Compose 项目。
+
+~~~sh
+node scripts/test-core.cjs
+node scripts/check-extension-packages.cjs
+docker buildx build --load -f deploy/Dockerfile --build-context kirari_net=../kirari-net -t kirari-core:local-acceptance .
+node scripts/check-container.cjs kirari-core:local-acceptance
+node scripts/check-container.cjs kirari-core:local-acceptance --legacy
+~~~
+
+桌宠仓库运行 node scripts/check-extension-hosts.cjs 时需要语音仓库安装依赖并具备 AISHELL3 音色库。远端沙箱、真实平台账号、在线语音和 B 站业务不在以上离线测试范围内。
+
+### 2026-12-17 RC 候选包人格验收
+
+续接候选版本体验验收中的人格缺陷：设置页把人格写进 persona.md，而聊天、主动搭话、协议端与组网同步仍从 config.json 的老字段取值，导致保存成功但请求里没有自定义人格。修复后所有消费者统一读取 persona.md 的当前内容，config.json 不再保留 basePersona；两端设置入口写入时都转交 setBasePersona。桌宠端首次启动缺少 config.json 时，配置监听改为监听目录，外部新建或编辑文件都能触发通知。
+
+| 验收面 | 本轮结果 |
+| --- | --- |
+| 自动化 | 桌宠 648 项通过；设置 KIRARI_ECOSYSTEM_ROOT 与 KIRARI_LONG_CHECK 后跨仓 5 项通过，含双宿主加载语音与 B 站、崩溃恢复和约 42 秒的假死回收。Core 36 组、Agent 129 项、Net 37 项、语音 14 项、B 站 66 项通过。类型检查、控制台构建和协议同步检查通过 |
+| 人格回归 | model-config.spec.ts 新增 4 项：保存写入 persona.md、collectBasePersona 跟随外部编辑、外部修改触发变更通知、恢复预设后老字段不再回读。注意 persona.md 的路径走 resolveHome，单测必须显式设置 KIRARI_HOME 才能隔离 |
+| 真实模型 | 用重建后的 win-unpacked 和隔离数据目录，经本机转发调用在线模型。设置页保存后 persona.md 落盘，设置窗口回显一致；带 system 提示的对话请求均包含自定义人格，模型按人格称呼并遵守只听不建议；重启后历史与人格保持；对话中改口后本轮改用新称呼并更正记忆 |
+| 扩展与容器 | 双宿主 8 种扩展组合通过；check-extension-packages.cjs 通过；以当前源码重建镜像后，新旧两份 Compose 的容器检查均通过 |
+| 产物 | release/acceptance 下 1.4.0 安装包与 win-unpacked 已按修复后的源码重建，未执行安装向导 |
+
+未覆盖范围：对话中改口称呼只在本会话内生效。对话后分析与偏好学习默认关闭，新会话仍按人格原文称呼；开启后经确认的称呼规则会进入普通对话提示。远端沙箱、真实平台账号、在线语音模型和 B 站业务仍需单独联调。本轮未提交、推送、发布或部署。

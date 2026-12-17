@@ -1,5 +1,6 @@
 # 虚拟桌宠后端（pet-api）容器编排
 # 用法：
+#   先在同级 kirari-net 构建 dist，使用 Docker Compose 2.17+
 #   docker compose up -d          # 构建并后台启动
 #   docker compose logs -f        # 查看日志
 #   docker compose down           # 停止并移除容器（数据卷 pet-api-data 保留）
@@ -8,7 +9,11 @@
 # 即使重建容器也不会丢失用户账号与配置。
 services:
   pet-api:
-    build: .
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      additional_contexts:
+        kirari_net: ../kirari-net
     container_name: pet-api
     restart: unless-stopped
     ports:
@@ -17,6 +22,9 @@ services:
       - HOST=0.0.0.0
       - PORT=9089
       - PET_API_DATA_DIR=/data
+      - STORAGE_TYPE=db
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - BOT_TOKEN=${BOT_TOKEN:-}
       # 容器时区对齐主人所在时区：否则 Node 默认 UTC，getCurrentTime 无显式
       # timezone 时会把 UTC 当成本地时间（13:54 → 凌晨 05:54），简报/提醒同样错位。
       - TZ=Asia/Shanghai

@@ -52,7 +52,7 @@ jobs:
           # 必须和 core 同在 $GITHUB_WORKSPACE 的父目录下，
           # 才能对上 package.json 里的 file:../kirari-net
           path: kirari-net
-          ref: b158f69001903929ac5ae46aac6aff242fefb9f8
+          ref: fc07bf3ce11bb542bce95304c9cfd753ce19a1b7
 
       # ── 3. 产出组网层的 dist ─────────────────────────────────────────
       # 只取 dist/，不带它的 node_modules（构建上下文越小越快）。

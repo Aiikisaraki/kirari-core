@@ -392,8 +392,9 @@ function getProfileSnapshot() {
 /** 顶层合并写入（设置页 /api/settings、/api/profile 的 patch）。 */
 function setProfilePatch(patch) {
     ensureInitialized();
+    if (typeof patch.basePersona === 'string') setBasePersona(patch.basePersona);
     const next = { ...config };
-    for (const k of ['model', 'endpoint', 'key', 'searchKey', 'searchEndpoint', 'searchProvider', 'basePersona']) {
+    for (const k of ['model', 'endpoint', 'key', 'searchKey', 'searchEndpoint', 'searchProvider']) {
         if (patch[k] !== undefined) next[k] = patch[k];
     }
     if (next.searchProvider === undefined || next.searchProvider === '') next.searchProvider = 'uapis';

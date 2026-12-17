@@ -225,6 +225,7 @@ function setupConsoleRoutes(app) {
         app[method]("/api/care", (req, res) => {
             if (!requireAdmin(req, res)) return;
             try {
+                if (method === "post" && req.body?.editThread) return res.json(care.editThread(req.body.editThread));
                 if (method === "post" && req.body?.forgetThread) return res.json(care.forgetThread(req.body.forgetThread, req.body.at));
                 if (method === "post" && req.body?.routineSummary) return res.json(care.routineSettings(req.body.reset));
                 if (method === "post" && req.body?.behavior !== undefined) return res.json(care.saveBehavior(req.body.behavior));
